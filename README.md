@@ -161,7 +161,7 @@ No Jenkins instance/build history was available in this workspace, so the requir
 | Change Failure Rate | Pending 10-build run | Failed/rolled-back deployments ÷ deployments |
 | MTTR | Pending 10-build run | Incident start to service recovery |
 
-Applied CI/CD monitoring practices and evidence points:
+CI/CD monitoring practices configured in this repository (verify runtime behavior with the listed evidence):
 
 1. Immutable short-SHA image tags are used by Terraform deployments (`IMAGE_TAG`).
 2. Tests run on every branch; only `main` pushes images and deploys (`when { branch 'main' }`).
