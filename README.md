@@ -1,6 +1,206 @@
-# Fuchka Express Cloud-Native
+# Fuchka Express Goes Cloud-Native
 
-Module 14 cloud-native DevOps lab for Fuchka Express.
+Module 14 lab: Jenkins CI/CD, a Terraform-managed local Kubernetes cluster, CloudWatch, Prometheus/Grafana, SNS/Telegram notifications, and scoped DevOps Guru coverage.
 
-The solution is being developed on a feature branch so pipeline changes can be
-reviewed and merged through a pull request.
+> **Important:** This repository contains deployable configuration and runbooks. No AWS infrastructure, Kubernetes workload, alarm, canary, or DevOps Guru coverage has been applied from this workspace. The evidence and measured DORA values below must be added after running the lab; this README does not claim screenshots or test results that have not been collected.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  Dev[Git push / PR] --> J[Jenkins]
+  J -->|Test, build| DH[Docker Hub]
+  J -->|main + docker-compose| EC2[Terraform-managed EC2]
+  J -->|main + kubernetes| TF[Terraform]
+  TF --> K[Kubernetes kind cluster]
+  K --> DB[(PostgreSQL StatefulSet + PVC)]
+  K --> Prom[Prometheus + Grafana]
+  EC2 --> CW[CloudWatch Agent]
+  CW --> Logs[CloudWatch Logs]
+  CW --> Metrics[CloudWatch metrics / alarms / dashboard]
+  Logs --> Alarm[Metric filter + alarms]
+  Alarm --> SNS[SNS email]
+  SNS --> Lambda[Telegram Lambda]
+  Prom --> Alertmanager[Alertmanager]
+  Alertmanager --> TG[Telegram bot]
+  EC2 -. Owner-scoped tag .-> Guru[DevOps Guru]
+```
+
+The app and core Kubernetes objects live in `app/` and `terraform/kubernetes/`. `terraform/cluster/` creates the local kind cluster. `terraform/observability/` builds the EC2 CloudWatch Agent host, alarms, dashboard, SNS topic, and Telegram notifier.
+
+## Mission 1: Pipeline makeover
+
+The Jenkinsfile is [app/Jenkinsfile](./app/Jenkinsfile). Configure the job as a **Multibranch Pipeline** so Declarative `when { branch 'main' }` works as intended.
+
+| Before | After | Why |
+|---|---|---|
+| No stage timeout or build retention | 30-minute timeout, timestamps, retain 10 builds, disable concurrent builds | Bound resource use and improve logs |
+| Image, registry, and app values repeated in commands | Centralized in `environment {}` | One source of truth |
+| Push/deploy were not explicitly branch-gated | `Push` and `Deploy` run only on `main`; `Test` has no branch condition | Safe PR/feature-branch validation |
+| One deployment path | `DEPLOY_TARGET` offers `docker-compose` or `kubernetes` | Choose the target without editing the pipeline |
+| No pipeline metrics | `post { always { ... } }` publishes duration, success, deployment count, and failure streak to CloudWatch | Observe CI/CD health |
+
+Pipeline changes are intended to be made on a branch and merged by PR. Do not edit the Jenkins job in the UI or use Replay.
+
+### Jenkins setup
+
+Configure these credentials (the IDs are referenced by the pipeline):
+
+| Credential ID | Type | Use |
+|---|---|---|
+| `dockerhub-creds` | username/password | Push images |
+| `db-password` | secret text | Compose deployment or `TF_VAR_db_password` |
+| `aws-credentials` | AWS credentials | CloudWatch metrics and Terraform AWS access |
+| `terraform-state-bucket` | secret text | S3 bucket name for remote state |
+| `kubeconfig` | secret file | Temporary path used by kind/Kubernetes Terraform |
+| `telegram-chat-id` | secret text | Alertmanager Telegram receiver |
+| `shop-ssh-key` | SSH private key | Optional Compose deployment to the EC2 host |
+
+For the Compose target, define Jenkins global environment values `SHOP_HOST` (the Terraform EC2 `public_dns` output) and `SHOP_USER` (`ec2-user`). Set the EC2 `admin_cidr` Terraform variable to the Jenkins agent's fixed egress CIDR if using SSH; SSH ingress is disabled by default.
+
+The agent needs Docker, Terraform 1.10+, AWS CLI, kubectl, and permission to run kind/Docker for Kubernetes deployments. AWS credentials need S3 state access, CloudWatch metric publishing, SSM `GetParameter`, and the permissions required to manage the resources in the Terraform roots. The Jenkins AWS credential must be available to PR builds too because the `post` block publishes metrics for every result.
+
+## Mission 2: Kubernetes kitchen
+
+The local kind cluster is managed by Terraform in `terraform/cluster/`; its state key is `module14/fuchka-express-cloudnative/kind.tfstate`. Workload and chart state is separate at `module14/fuchka-express-cloudnative/kubernetes.tfstate`. Both use S3 native lockfiles. The Observability root has a third key, `module14/fuchka-express-cloudnative/observability.tfstate`; none reuse the Module 13 key.
+
+Create an encrypted, versioned S3 state bucket with public access blocked before running Terraform. Set `TF_STATE_BUCKET` and `AWS_REGION` in Jenkins. For local setup:
+
+```sh
+export TF_STATE_BUCKET='your-terraform-state-bucket'
+export AWS_REGION='us-east-1'
+export KUBECONFIG="$HOME/.kube/fuchka-cloudnative.config"
+
+terraform -chdir=terraform/cluster init \
+  -backend-config="bucket=$TF_STATE_BUCKET" \
+  -backend-config="region=$AWS_REGION"
+terraform -chdir=terraform/cluster apply -var="kubeconfig_path=$KUBECONFIG"
+```
+
+Before deploying, store the Telegram bot token as an SSM `SecureString` named `/fuchka/muntaseri/telegram-bot-token`. Supply the chat ID and database password through Jenkins Credentials (or secure environment variables locally); never commit either value. The Kubernetes root reads the bot token from SSM and creates:
+
+- Namespace `fuchka-muntaseri`, app ConfigMap, and a DB Secret.
+- Frontend/backend Deployments and Services; the frontend is NodePort 30080.
+- PostgreSQL StatefulSet with a PVC.
+- Backend liveness/readiness probes at `/health`.
+- CPU/memory requests and limits on all application containers.
+- Backend HPA: CPU 70%, 2–5 replicas.
+- metrics-server, kube-prometheus-stack, the Kitchen Floor dashboard, and a restart PrometheusRule routed to Alertmanager/Telegram.
+
+Terraform's `sensitive` marking prevents accidental CLI display, but Kubernetes Secrets and provider values are still present in Terraform state. Protect the S3 bucket, encrypt it, restrict access, and do not publish state files.
+
+The pipeline with `DEPLOY_TARGET=kubernetes` applies `terraform/cluster` and `terraform/kubernetes` with the short Git SHA as `image_tag`, then waits for backend and frontend rollouts. On a rollout error it runs `kubectl rollout undo` for both deployments and fails the build.
+
+Check metrics and access the app:
+
+```sh
+kubectl top nodes
+kubectl top pods -n fuchka-muntaseri
+kubectl get hpa -n fuchka-muntaseri
+kubectl port-forward -n fuchka-muntaseri service/frontend 8080:80
+```
+
+Open `http://127.0.0.1:8080`. The page retains Montaser's Tetul Special and shows “served from Kubernetes”.
+
+For the scale test, install `hey`, then run:
+
+```sh
+./scripts/hpa-load-test.sh
+```
+
+The script watches the HPA, port-forwards to the backend, applies a configurable load (`LOAD_DURATION`, `CONCURRENCY`), and writes watch output to `evidence/kubectl-get-hpa-watch.txt`. Allow at least 90 seconds after the load for scale-down. Capture terminal output and Grafana panels as screenshots in `evidence/`; no run evidence is included yet.
+
+## Mission 3: CloudWatch eyes
+
+`terraform/observability/` creates:
+
+- A small EC2 instance with `Owner=muntaseri`, no inbound ports by default, an IAM instance profile, and no server-side access keys.
+- CloudWatch Agent installation/configuration from user data for memory %, disk %, swap %, and Docker JSON logs.
+- `/fuchka/muntaseri/backend` with 7-day retention and an `ERROR` metric filter (`FuchkaErrors`).
+- `Fuchka-Ops-muntaseri` with CPU, memory, disk, error-count, and last-20-error Logs Insights widgets.
+- SNS email and Lambda-to-Telegram subscriptions. The Lambda reads its bot token from SSM at invocation time.
+
+SNS email subscriptions require the recipient to confirm the subscription. Set the token in SSM before applying. Example (the token is read from the environment, not source):
+
+```sh
+aws ssm put-parameter \
+  --name /fuchka/muntaseri/telegram-bot-token \
+  --type SecureString \
+  --value "$TELEGRAM_BOT_TOKEN" \
+  --overwrite
+```
+
+Initialize the Observability root with the separate S3 backend key and provide `notification_email` and `telegram_chat_id` through secure Terraform variables. Set `admin_cidr` only if Compose-over-SSH is needed. The `health_check_fqdn` variable enables a Route 53 HTTPS health check and alarm; it defaults to empty because a real public hostname is required.
+
+## Missions 4–5: Monitoring and alarm bells
+
+The `kube-prometheus-stack` Helm release includes Prometheus/Grafana and a PrometheusRule for backend restarts. Grafana's provisioned **Kitchen Floor** dashboard tracks node readiness, CPU/memory by pod, restarts, and backend HPA replicas. Alertmanager sends both firing and resolved notifications to Telegram.
+
+Terraform also defines CPU (>80% for five one-minute periods), disk (>85%), backend errors (>5 per minute), Route 53 health-check failure (when a hostname is provided), the `Shop on Fire 🔥` composite alarm (CPU **and** errors), and SNS ALARM/OK actions. The main-branch failure alarm uses a Jenkins-published `PipelineFailureStreak` metric so it can signal three consecutive failures rather than three failures in an arbitrary time bucket.
+
+Capture `kubectl top`, `kubectl get hpa -w`, Grafana, CloudWatch alarm transitions, and SNS email/Telegram ALARM and OK messages in `evidence/` after running the lab.
+
+## Mission 6: AI watchman
+
+The `Fuchka-...-CPU-Anomaly` alarm uses `ANOMALY_DETECTION_BAND(cpu, 2)`. First generate ordinary application activity for several hours so CloudWatch can learn a baseline, then generate a brief high-concurrency spike with `hey` against the EC2-hosted app. Record the normal interval, spike, grey band, and alarm transition in screenshots.
+
+A fixed CPU threshold is not workload-aware: a threshold high enough to tolerate a predictable rush can miss a smaller but unusual deviation, while a lower static threshold can alert during ordinary busy periods. The anomaly band compares current behavior with the learned pattern instead.
+
+DevOps Guru is controlled by `enable_devops_guru` (default `false` to avoid unexpected charges). Set it to `true` for the lab and apply; the collection selects only resources tagged `DevOps-Guru-Owner=muntaseri`. The EC2 also has the required `Owner=muntaseri` tag. The AWS API requires the `DevOps-Guru-` prefix on tag-collection keys, so this dedicated tag scopes coverage to the same owner value instead of enabling account-wide analysis. Allow baseline data, run a controlled failure, capture an insight if one appears, then set the variable to `false` and apply to disable the collection. DevOps Guru may show no insight until it has enough baseline data.
+
+## Mission 7: CI/CD monitoring and DORA
+
+Jenkins publishes `PipelineDuration` (seconds), `PipelineSuccess` (1/0), `DeploymentCount`, and `PipelineFailureStreak` with `Job` and `Branch` dimensions. The CloudWatch alarm fires when the `main` failure streak reaches three.
+
+No Jenkins instance/build history was available in this workspace, so the required 10-run experiment and DORA measurements have **not** been performed. Fill this table using actual build/deployment history; do not treat blanks as zero:
+
+| DORA metric | Measured value | Measurement window/source |
+|---|---:|---|
+| Deployment Frequency | Pending 10-build run | Successful production deploys per day |
+| Lead Time for Changes | Pending 10-build run | Commit timestamp to production deployment |
+| Change Failure Rate | Pending 10-build run | Failed/rolled-back deployments ÷ deployments |
+| MTTR | Pending 10-build run | Incident start to service recovery |
+
+Applied CI/CD monitoring practices and evidence points:
+
+1. Immutable short-SHA image tags are used by Terraform deployments (`IMAGE_TAG`).
+2. Tests run on every branch; only `main` pushes images and deploys (`when { branch 'main' }`).
+3. Pipeline execution is time-bounded, timestamped, serialized, and retains the latest ten builds.
+4. Docker, DB, kubeconfig, AWS, and Telegram configuration is supplied through Jenkins credentials/SSM rather than committed secrets.
+5. Pipeline duration, result, deployment count, and failure streak are emitted to CloudWatch with job/branch dimensions.
+6. Backend rollout failures trigger automatic `kubectl rollout undo`.
+7. Terraform state uses encrypted S3 storage, separate keys, and native state locking.
+
+## Mission 8: Final report
+
+### Monitoring comparison
+
+| Tool | Best fit in this setup | Trade-off observed/design choice |
+|---|---|---|
+| Zabbix | Existing host availability and traditional server checks | Useful for the existing infrastructure watch; less integrated with AWS-native alarm workflows |
+| CloudWatch | EC2/agent metrics, logs, alarms, dashboards, SNS, and AWS resource signals | AWS-native and low setup friction here; billing/metric dimensions and retention need active control |
+| Prometheus | Kubernetes pod/HPA metrics and PromQL-based alert rules | Kubernetes-native flexibility; requires Prometheus/Grafana capacity and retention management |
+
+### Evidence still to capture
+
+| Evidence | Suggested file |
+|---|---|
+| `kubectl top nodes` and pods | `evidence/kubectl-top.png` |
+| HPA scale-up/down and `kubectl get hpa -w` | `evidence/hpa-scale.png`, `evidence/kubectl-get-hpa-watch.txt` |
+| Kitchen Floor dashboard | `evidence/kitchen-floor.png` |
+| CloudWatch dashboard and anomaly band/trigger | `evidence/cloudwatch-ops.png`, `evidence/cloudwatch-anomaly.png` |
+| DevOps Guru insight and disabled state | `evidence/devops-guru.png`, `evidence/devops-guru-disabled.png` |
+| SNS/Telegram ALARM and OK delivery | `evidence/notifications.png` |
+| Cleanup output | `evidence/terraform-destroy.txt` |
+
+### Cleanup checklist
+
+- [ ] Destroy `terraform/kubernetes` first, then `terraform/cluster` (kind is local; no EKS cluster is used).
+- [ ] Destroy `terraform/observability`; verify its EC2 instance, Lambda, alarms, dashboard, metric filter, log group, SNS subscriptions/topic, and Route 53 health check are removed.
+- [ ] Set `enable_devops_guru=false`, apply, and verify tag-scoped coverage is disabled.
+- [ ] Delete the SSM Telegram SecureString when no longer needed.
+- [ ] Confirm the SNS email subscription and Telegram notifications no longer deliver.
+- [ ] Keep the shared Terraform state bucket only if other workspaces use it; otherwise remove it only after saving any required state evidence.
+- [ ] Add Terraform destroy output and resource-console screenshots to `evidence/`.
+
+The EC2 instance, Lambda, alarms, DevOps Guru collection, and optional Route 53 health check can incur charges. Do not leave them running after the exercise.
