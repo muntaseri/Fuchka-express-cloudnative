@@ -1,0 +1,151 @@
+pipeline {
+  agent { label 'linux' }
+  triggers { githubPush() }
+  options {
+    timeout(time: 30, unit: 'MINUTES')
+    timestamps()
+    buildDiscarder(logRotator(numToKeepStr: '10'))
+    disableConcurrentBuilds()
+  }
+  parameters {
+    choice(name: 'DEPLOY_TARGET', choices: ['docker-compose', 'kubernetes'], description: 'Deployment platform (used on main only)')
+  }
+  environment {
+    APP_NAME = 'fuchka-express'
+    REGISTRY = 'docker.io'
+    DOCKERHUB_NAMESPACE = 'muntaseri'
+    FRONTEND_IMAGE = 'fuchka-express-frontend'
+    BACKEND_IMAGE = 'fuchka-express-backend'
+    AWS_REGION = 'us-east-1'
+    KUBE_NAMESPACE = 'fuchka-muntaseri'
+    DEPLOYMENT_OCCURRED = 'false'
+  }
+  stages {
+    stage('Checkout') {
+      steps {
+        checkout scm
+        script { env.IMAGE_TAG = sh(script: 'git rev-parse --short=7 HEAD', returnStdout: true).trim() }
+      }
+    }
+    stage('Test') {
+      steps { dir('app/backend') { sh 'npm ci && npm test' } }
+    }
+    stage('Build') {
+      steps {
+        sh '''
+          docker build -f app/frontend/Dockerfile -t "$REGISTRY/$DOCKERHUB_NAMESPACE/$FRONTEND_IMAGE:$IMAGE_TAG" app
+          docker build -f app/backend/Dockerfile -t "$REGISTRY/$DOCKERHUB_NAMESPACE/$BACKEND_IMAGE:$IMAGE_TAG" app/backend
+        '''
+      }
+    }
+    stage('Push') {
+      when { branch 'main' }
+      steps {
+        withCredentials([usernamePassword(credentialsId: 'dockerhub-creds', usernameVariable: 'DOCKER_USER', passwordVariable: 'DOCKER_PASSWORD')]) {
+          sh 'set +x; printf \'%s\' "$DOCKER_PASSWORD" | docker login "$REGISTRY" --username "$DOCKER_USER" --password-stdin'
+          try {
+            sh '''
+              docker push "$REGISTRY/$DOCKERHUB_NAMESPACE/$FRONTEND_IMAGE:$IMAGE_TAG"
+              docker push "$REGISTRY/$DOCKERHUB_NAMESPACE/$BACKEND_IMAGE:$IMAGE_TAG"
+            '''
+          } finally {
+            sh 'docker logout "$REGISTRY"'
+          }
+        }
+      }
+    }
+    stage('Deploy') {
+      when { branch 'main' }
+      steps {
+        script {
+          if (params.DEPLOY_TARGET == 'kubernetes') {
+            withCredentials([
+              string(credentialsId: 'db-password', variable: 'TF_VAR_db_password'),
+              string(credentialsId: 'telegram-chat-id', variable: 'TF_VAR_telegram_chat_id'),
+              string(credentialsId: 'terraform-state-bucket', variable: 'TF_STATE_BUCKET'),
+              file(credentialsId: 'kubeconfig', variable: 'KUBECONFIG')
+            ]) {
+              withCredentials([[$class: 'AmazonWebServicesCredentialsBinding', credentialsId: 'aws-credentials']]) {
+                sh '''
+                  set +x
+                  test "${#TF_VAR_db_password}" -ge 32
+                  case "$TF_VAR_db_password" in (*[!a-zA-Z0-9_-]*|'') echo 'Use a 32+ character URL-safe database password in Jenkins Credentials.' >&2; exit 2 ;; esac
+                  test -n "$TF_STATE_BUCKET"
+                  export TF_VAR_kubeconfig_path="$KUBECONFIG"
+                  terraform -chdir=terraform/cluster init \
+                    -backend-config="bucket=$TF_STATE_BUCKET" \
+                    -backend-config="region=$AWS_REGION"
+                  terraform -chdir=terraform/cluster apply -auto-approve \
+                    -var="kubeconfig_path=$KUBECONFIG"
+                  terraform -chdir=terraform/kubernetes init \
+                    -backend-config="bucket=$TF_STATE_BUCKET" \
+                    -backend-config="region=$AWS_REGION"
+                  terraform -chdir=terraform/kubernetes apply -auto-approve \
+                    -var="image_tag=$IMAGE_TAG" \
+                    -var="namespace=$KUBE_NAMESPACE"
+                '''
+                int rolloutStatus = sh(returnStatus: true, script: '''
+                  kubectl rollout status deployment/backend -n "$KUBE_NAMESPACE" --timeout=180s &&
+                  kubectl rollout status deployment/frontend -n "$KUBE_NAMESPACE" --timeout=180s
+                ''')
+                if (rolloutStatus != 0) {
+                  sh 'kubectl rollout undo deployment/backend -n "$KUBE_NAMESPACE"'
+                  sh 'kubectl rollout undo deployment/frontend -n "$KUBE_NAMESPACE"'
+                  error('Kubernetes rollout failed; previous deployments were restored.')
+                }
+              }
+            }
+          } else {
+            sshagent(credentials: ['shop-ssh-key']) {
+              withCredentials([string(credentialsId: 'db-password', variable: 'DB_PASSWORD')]) {
+                sh '''
+                  set +x
+                  test "${#DB_PASSWORD}" -ge 32
+                  case "$DB_PASSWORD" in (*[!a-zA-Z0-9_-]*|'') echo 'Use a 32+ character URL-safe database password in Jenkins Credentials.' >&2; exit 2 ;; esac
+                  printf 'POSTGRES_PASSWORD=%s\\n' "$DB_PASSWORD" | \
+                    ssh -o BatchMode=yes "$SHOP_USER@$SHOP_HOST" \
+                    'umask 077; mkdir -p /home/ubuntu/fuchka-express; cat > /home/ubuntu/fuchka-express/.env'
+                  scp -q -o BatchMode=yes app/docker-compose.yml \
+                    "$SHOP_USER@$SHOP_HOST:/home/ubuntu/fuchka-express/docker-compose.yml"
+                  ssh -o BatchMode=yes "$SHOP_USER@$SHOP_HOST" \
+                    "cd /home/ubuntu/fuchka-express && APP_IMAGE_TAG='$IMAGE_TAG' DOCKERHUB_NAMESPACE='$DOCKERHUB_NAMESPACE' docker compose pull && APP_IMAGE_TAG='$IMAGE_TAG' DOCKERHUB_NAMESPACE='$DOCKERHUB_NAMESPACE' docker compose up -d"
+                '''
+              }
+            }
+          }
+          env.DEPLOYMENT_OCCURRED = 'true'
+        }
+      }
+    }
+  }
+  post {
+    always {
+      script {
+        withCredentials([[$class: 'AmazonWebServicesCredentialsBinding', credentialsId: 'aws-credentials']]) {
+          def durationSeconds = currentBuild.duration / 1000
+          def successValue = currentBuild.currentResult == 'SUCCESS' ? 1 : 0
+          def deploymentValue = currentBuild.currentResult == 'SUCCESS' && env.DEPLOYMENT_OCCURRED == 'true' ? 1 : 0
+          def failureStreak = successValue == 1 ? 0 : 1
+          def previousBuild = currentBuild.previousBuild
+          while (failureStreak > 0 && previousBuild != null && previousBuild.currentResult != 'SUCCESS') {
+            failureStreak++
+            previousBuild = previousBuild.previousBuild
+          }
+          def dimensions = [[Name: 'Job', Value: env.JOB_NAME], [Name: 'Branch', Value: env.BRANCH_NAME]]
+          def metricData = [
+            [MetricName: 'PipelineDuration', Value: durationSeconds, Unit: 'Seconds', Dimensions: dimensions],
+            [MetricName: 'PipelineSuccess', Value: successValue, Unit: 'Count', Dimensions: dimensions],
+            [MetricName: 'DeploymentCount', Value: deploymentValue, Unit: 'Count', Dimensions: dimensions],
+            [MetricName: 'PipelineFailureStreak', Value: failureStreak, Unit: 'Count', Dimensions: dimensions]
+          ]
+          writeFile(file: 'cloudwatch-metrics.json', text: groovy.json.JsonOutput.toJson([
+            Namespace: 'Fuchka/CICD',
+            MetricData: metricData
+          ]))
+          sh 'aws cloudwatch put-metric-data --region "$AWS_REGION" --cli-input-json file://cloudwatch-metrics.json'
+        }
+      }
+      success { echo "${APP_NAME} pipeline completed successfully." }
+    }
+  }
+}
