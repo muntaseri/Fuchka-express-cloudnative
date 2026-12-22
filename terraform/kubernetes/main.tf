@@ -383,14 +383,21 @@ resource "helm_release" "kube_prometheus_stack" {
     }
     alertmanager = {
       config = {
+        global = {
+          smtp_smarthost     = var.smtp_smarthost
+          smtp_from          = var.smtp_from
+          smtp_auth_username = var.smtp_username
+          smtp_auth_password = var.smtp_password
+          smtp_auth_identity = var.smtp_username
+          smtp_require_tls   = true
+        }
         route = {
-          receiver = "telegram"
+          receiver = "email"
         }
         receivers = [{
-          name = "telegram"
-          telegram_configs = [{
-            bot_token     = data.aws_ssm_parameter.telegram_bot_token.value
-            chat_id       = tonumber(var.telegram_chat_id)
+          name = "email"
+          email_configs = [{
+            to            = var.notification_email
             send_resolved = true
           }]
         }]

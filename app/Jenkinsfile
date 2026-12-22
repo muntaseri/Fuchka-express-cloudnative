@@ -66,7 +66,8 @@ pipeline {
             withEnv(["KUBECONFIG=${env.WORKSPACE}/.kube/fuchka-eks.config"]) {
               withCredentials([
                 string(credentialsId: 'db-password', variable: 'TF_VAR_db_password'),
-                string(credentialsId: 'telegram-chat-id', variable: 'TF_VAR_telegram_chat_id'),
+                string(credentialsId: 'ses-smtp-username', variable: 'TF_VAR_smtp_username'),
+                string(credentialsId: 'ses-smtp-password', variable: 'TF_VAR_smtp_password'),
                 string(credentialsId: 'terraform-state-bucket', variable: 'TF_STATE_BUCKET')
               ]) {
                 withCredentials([[$class: 'AmazonWebServicesCredentialsBinding', credentialsId: 'aws-credentials']]) {
@@ -93,7 +94,6 @@ pipeline {
                         -backend-config="bucket=$TF_STATE_BUCKET" \
                         -backend-config="region=$AWS_REGION"
                       terraform -chdir=terraform/kubernetes apply -auto-approve \
-                        -var="aws_region=$AWS_REGION" \
                         -var="kubeconfig_path=$KUBECONFIG" \
                         -var="image_tag=$IMAGE_TAG" \
                         -var="namespace=$KUBE_NAMESPACE"

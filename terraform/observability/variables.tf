@@ -30,17 +30,7 @@ variable "admin_cidr" {
 variable "notification_email" {
   description = "Email endpoint for CloudWatch alarm notifications."
   type        = string
-}
-
-variable "telegram_token_parameter" {
-  description = "SSM SecureString name containing the Telegram bot token."
-  type        = string
-  default     = "/fuchka/muntaseri/telegram-bot-token"
-}
-
-variable "telegram_chat_id" {
-  description = "Telegram chat ID receiving alarm messages."
-  type        = string
+  default     = "muntaseri@gmail.com"
 }
 
 variable "health_check_fqdn" {
