@@ -25,5 +25,5 @@ output "cluster_endpoint" {
 
 output "node_group_name" {
   description = "Name of the EKS managed node group."
-  value       = module.eks.eks_managed_node_groups["main"].node_group_name
+  value       = split(":", module.eks.eks_managed_node_groups["main"].node_group_id)[1]
 }
