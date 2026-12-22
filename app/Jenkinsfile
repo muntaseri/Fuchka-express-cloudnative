@@ -147,7 +147,9 @@ pipeline {
           sh 'aws cloudwatch put-metric-data --region "$AWS_REGION" --cli-input-json file://cloudwatch-metrics.json'
         }
       }
-      success { echo "${APP_NAME} pipeline completed successfully." }
+    }
+    success {
+      echo "${APP_NAME} pipeline completed successfully."
     }
   }
 }
