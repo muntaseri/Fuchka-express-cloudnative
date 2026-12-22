@@ -24,9 +24,19 @@ test('health endpoint reports healthy database', async () => {
 });
 
 test('health endpoint returns 503 when database is unavailable', async () => {
-  await withServer({ query: async () => { throw new Error('database offline'); } }, async (baseUrl) => {
-    const response = await fetch(`${baseUrl}/health`);
-    assert.equal(response.status, 503);
-    assert.deepEqual(await response.json(), { status: 'error', database: 'unavailable' });
-  });
+  const loggedErrors = [];
+  const originalError = console.error;
+  console.error = (...args) => loggedErrors.push(args);
+
+  try {
+    await withServer({ query: async () => { throw new Error('database offline'); } }, async (baseUrl) => {
+      const response = await fetch(`${baseUrl}/health`);
+      assert.equal(response.status, 503);
+      assert.deepEqual(await response.json(), { status: 'error', database: 'unavailable' });
+    });
+  } finally {
+    console.error = originalError;
+  }
+
+  assert.match(loggedErrors[0][0], /^ERROR /);
 });

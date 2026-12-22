@@ -68,6 +68,8 @@ resource "aws_instance" "watchman" {
   user_data                   = templatefile("${path.module}/cloudwatch-agent.sh.tftpl", { owner = var.owner })
   user_data_replace_on_change = true
 
+  depends_on = [aws_iam_role_policy_attachment.cloudwatch_agent]
+
   metadata_options {
     http_tokens = "required"
   }
