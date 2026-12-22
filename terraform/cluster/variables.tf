@@ -16,19 +16,14 @@ variable "kubernetes_version" {
   default     = "1.37"
 }
 
-variable "vpc_id" {
-  description = "Existing VPC for the EKS cluster."
+variable "vpc_cidr" {
+  description = "CIDR block for the Terraform-managed EKS VPC; must be a /16."
   type        = string
-  default     = "vpc-0f812eeeae90de7e2"
-}
-
-variable "subnet_ids" {
-  description = "At least two public subnet IDs in different Availability Zones."
-  type        = list(string)
+  default     = "10.20.0.0/16"
 
   validation {
-    condition     = length(var.subnet_ids) >= 2
-    error_message = "Provide at least two public subnet IDs in different Availability Zones."
+    condition     = try(tonumber(split("/", var.vpc_cidr)[1]), 32) == 16 && can(cidrsubnet(var.vpc_cidr, 8, 1))
+    error_message = "vpc_cidr must be a valid /16 IPv4 CIDR block."
   }
 }
 

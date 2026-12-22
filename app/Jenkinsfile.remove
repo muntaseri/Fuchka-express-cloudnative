@@ -60,7 +60,6 @@ pipeline {
                     sh '''
                       set +x
                       test -n "$TF_STATE_BUCKET"
-                      test -n "$TF_VAR_subnet_ids" || { echo 'Set TF_VAR_subnet_ids to the EKS public subnet IDs before destroying the cluster.' >&2; exit 2; }
                       umask 077
                       mkdir -p "$(dirname "$KUBECONFIG")"
                       terraform -chdir=terraform/cluster init \
