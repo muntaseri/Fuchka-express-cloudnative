@@ -27,6 +27,9 @@ pipeline {
           if (env.BRANCH_NAME != 'main') {
             error('Removal actions are only allowed on the main branch.')
           }
+          if (params.REMOVE_TARGET == 'none') {
+            error('Select REMOVE_TARGET=docker-compose or REMOVE_TARGET=kubernetes in Build with Parameters.')
+          }
           if (params.REMOVE_TARGET == 'kubernetes' && !params.CONFIRM_EKS_DESTROY) {
             error('Set CONFIRM_EKS_DESTROY=true to permanently delete the EKS cluster and PostgreSQL data.')
           }
@@ -34,12 +37,7 @@ pipeline {
       }
     }
     stage('Remove Stack') {
-      when {
-        allOf {
-          branch 'main'
-          expression { params.REMOVE_TARGET != 'none' }
-        }
-      }
+      when { branch 'main' }
       steps {
         script {
           if (params.REMOVE_TARGET == 'docker-compose') {
