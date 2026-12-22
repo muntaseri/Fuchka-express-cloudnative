@@ -1,0 +1,158 @@
+pipeline {
+  agent { label 'linux' }
+  options {
+    timeout(time: 60, unit: 'MINUTES')
+    timestamps()
+    buildDiscarder(logRotator(numToKeepStr: '10'))
+    disableConcurrentBuilds()
+  }
+  parameters {
+    choice(name: 'REMOVE_TARGET', choices: ['none', 'docker-compose', 'kubernetes'], description: 'Select which application stack to remove; none is a safe disabled default')
+    booleanParam(name: 'CONFIRM_EKS_DESTROY', defaultValue: false, description: 'Required for REMOVE_TARGET=kubernetes; permanently deletes the PostgreSQL EBS volume and EKS cluster')
+  }
+  environment {
+    APP_NAME = 'fuchka-express'
+    DOCKERHUB_NAMESPACE = 'muntaseri'
+    AWS_REGION = 'us-east-1'
+    KUBE_NAMESPACE = 'fuchka-muntaseri'
+    DEPLOYMENT_OCCURRED = 'false'
+  }
+  stages {
+    stage('Checkout') {
+      steps { checkout scm }
+    }
+    stage('Validate Removal Request') {
+      steps {
+        script {
+          if (env.BRANCH_NAME != 'main') {
+            error('Removal actions are only allowed on the main branch.')
+          }
+          if (params.REMOVE_TARGET == 'kubernetes' && !params.CONFIRM_EKS_DESTROY) {
+            error('Set CONFIRM_EKS_DESTROY=true to permanently delete the EKS cluster and PostgreSQL data.')
+          }
+        }
+      }
+    }
+    stage('Remove Stack') {
+      when {
+        allOf {
+          branch 'main'
+          expression { params.REMOVE_TARGET != 'none' }
+        }
+      }
+      steps {
+        script {
+          if (params.REMOVE_TARGET == 'docker-compose') {
+            sshagent(credentials: ['shop-ssh-key']) {
+              sh '''
+                ssh -o BatchMode=yes "$SHOP_USER@$SHOP_HOST" \
+                  "cd /home/ubuntu/fuchka-express && DOCKERHUB_NAMESPACE='$DOCKERHUB_NAMESPACE' docker compose down"
+              '''
+            }
+          } else if (params.REMOVE_TARGET == 'kubernetes') {
+            withEnv(["KUBECONFIG=${env.WORKSPACE}/.kube/fuchka-eks-destroy.config"]) {
+              withCredentials([
+                string(credentialsId: 'db-password', variable: 'TF_VAR_db_password'),
+                string(credentialsId: 'telegram-chat-id', variable: 'TF_VAR_telegram_chat_id'),
+                string(credentialsId: 'terraform-state-bucket', variable: 'TF_STATE_BUCKET')
+              ]) {
+                withCredentials([[$class: 'AmazonWebServicesCredentialsBinding', credentialsId: 'aws-credentials']]) {
+                  try {
+                    sh '''
+                      set +x
+                      test -n "$TF_STATE_BUCKET"
+                      test -n "$TF_VAR_subnet_ids" || { echo 'Set TF_VAR_subnet_ids to the EKS public subnet IDs before destroying the cluster.' >&2; exit 2; }
+                      umask 077
+                      mkdir -p "$(dirname "$KUBECONFIG")"
+                      terraform -chdir=terraform/cluster init \
+                        -backend-config="bucket=$TF_STATE_BUCKET" \
+                        -backend-config="region=$AWS_REGION"
+                      terraform -chdir=terraform/kubernetes init \
+                        -backend-config="bucket=$TF_STATE_BUCKET" \
+                        -backend-config="region=$AWS_REGION"
+                      EKS_CLUSTER_NAME="$(terraform -chdir=terraform/cluster output -raw cluster_name)"
+                      aws eks update-kubeconfig \
+                        --region "$AWS_REGION" \
+                        --name "$EKS_CLUSTER_NAME" \
+                        --kubeconfig "$KUBECONFIG"
+                      PV_CANDIDATES="$(kubectl get pv -o jsonpath='{range .items[?(@.spec.claimRef.name=="data-database-0")]}{.metadata.name}{"\n"}{end}')"
+                      PV_NAMES=''
+                      for PV_NAME in $PV_CANDIDATES; do
+                        PV_NAMESPACE="$(kubectl get pv "$PV_NAME" -o jsonpath='{.spec.claimRef.namespace}')"
+                        if [ "$PV_NAMESPACE" = "$KUBE_NAMESPACE" ]; then
+                          PV_NAMES="$PV_NAMES $PV_NAME"
+                        fi
+                      done
+                      kubectl delete statefulset database -n "$KUBE_NAMESPACE" --wait=true --ignore-not-found
+                      EBS_VOLUME_IDS=''
+                      for PV_NAME in $PV_NAMES; do
+                        EBS_VOLUME_ID="$(kubectl get pv "$PV_NAME" -o jsonpath='{.spec.csi.volumeHandle}')"
+                        test -n "$EBS_VOLUME_ID" || { echo "Database PV $PV_NAME has no EBS volume handle; refusing to continue." >&2; exit 2; }
+                        EBS_VOLUME_IDS="$EBS_VOLUME_IDS $EBS_VOLUME_ID"
+                        kubectl patch pv "$PV_NAME" --type=merge \
+                          -p '{"spec":{"persistentVolumeReclaimPolicy":"Delete"}}'
+                      done
+                      kubectl delete pvc data-database-0 -n "$KUBE_NAMESPACE" --wait=true --ignore-not-found
+                      for PV_NAME in $PV_NAMES; do
+                        kubectl delete pv "$PV_NAME" --wait=true --ignore-not-found
+                      done
+                      for EBS_VOLUME_ID in $EBS_VOLUME_IDS; do
+                        aws ec2 wait volume-deleted --region "$AWS_REGION" --volume-ids "$EBS_VOLUME_ID"
+                      done
+                      terraform -chdir=terraform/kubernetes destroy -auto-approve \
+                        -var="aws_region=$AWS_REGION" \
+                        -var="kubeconfig_path=$KUBECONFIG" \
+                        -var="namespace=$KUBE_NAMESPACE"
+                      terraform -chdir=terraform/cluster destroy -auto-approve \
+                        -var="aws_region=$AWS_REGION"
+                    '''
+                  } finally {
+                    sh 'rm -f "$KUBECONFIG"'
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  post {
+    always {
+      script {
+        withCredentials([[$class: 'AmazonWebServicesCredentialsBinding', credentialsId: 'aws-credentials']]) {
+          def durationSeconds = currentBuild.duration / 1000
+          def successValue = currentBuild.currentResult == 'SUCCESS' ? 1 : 0
+          def deploymentValue = currentBuild.currentResult == 'SUCCESS' && env.DEPLOYMENT_OCCURRED == 'true' ? 1 : 0
+          def failureStreak = successValue == 1 ? 0 : 1
+          def previousBuild = currentBuild.previousBuild
+          while (failureStreak > 0 && previousBuild != null && previousBuild.currentResult != 'SUCCESS') {
+            failureStreak++
+            previousBuild = previousBuild.previousBuild
+          }
+          def dimensions = [[Name: 'Job', Value: env.JOB_NAME], [Name: 'Branch', Value: env.BRANCH_NAME]]
+          def metricData = [
+            [MetricName: 'PipelineDuration', Value: durationSeconds, Unit: 'Seconds', Dimensions: dimensions],
+            [MetricName: 'PipelineSuccess', Value: successValue, Unit: 'Count', Dimensions: dimensions],
+            [MetricName: 'DeploymentCount', Value: deploymentValue, Unit: 'Count', Dimensions: dimensions],
+            [MetricName: 'PipelineFailureStreak', Value: failureStreak, Unit: 'Count', Dimensions: dimensions]
+          ]
+          writeFile(file: 'cloudwatch-metrics.json', text: groovy.json.JsonOutput.toJson([
+            Namespace: 'Fuchka/CICD',
+            MetricData: metricData
+          ]))
+          sh 'aws cloudwatch put-metric-data --region "$AWS_REGION" --cli-input-json file://cloudwatch-metrics.json'
+        }
+      }
+    }
+    success {
+      script {
+        if (params.REMOVE_TARGET == 'none') {
+          echo 'No removal selected; leaving all stacks unchanged.'
+        } else {
+          echo "${APP_NAME} stack removal completed successfully."
+        }
+      }
+    }
+  }
+}
