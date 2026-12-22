@@ -12,7 +12,7 @@ flowchart LR
   J -->|Test, build| DH[Docker Hub]
   J -->|main + docker-compose| EC2[Terraform-managed EC2]
   J -->|main + kubernetes| TF[Terraform]
-  TF --> K[Kubernetes kind cluster]
+  TF --> K[Amazon EKS cluster]
   K --> DB[(PostgreSQL StatefulSet + PVC)]
   K --> Prom[Prometheus + Grafana]
   EC2 --> CW[CloudWatch Agent]
@@ -26,7 +26,7 @@ flowchart LR
   EC2 -. Owner-scoped tag .-> Guru[DevOps Guru]
 ```
 
-The app and core Kubernetes objects live in `app/` and `terraform/kubernetes/`. `terraform/cluster/` creates the local kind cluster. `terraform/observability/` builds the EC2 CloudWatch Agent host, alarms, dashboard, SNS topic, and Telegram notifier.
+The app and core Kubernetes objects live in `app/` and `terraform/kubernetes/`. `terraform/cluster/` provisions a Kubernetes 1.37 EKS control plane and two `t3.medium` managed worker nodes in the configured existing VPC. `terraform/observability/` builds the EC2 CloudWatch Agent host, alarms, dashboard, SNS topic, and Telegram notifier.
 
 ## Mission 1: Pipeline makeover
 
@@ -34,10 +34,10 @@ The Jenkinsfile is [app/Jenkinsfile](./app/Jenkinsfile). Configure the job as a 
 
 | Before | After | Why |
 |---|---|---|
-| No stage timeout or build retention | 30-minute timeout, timestamps, retain 10 builds, disable concurrent builds | Bound resource use and improve logs |
+| No stage timeout or build retention | 60-minute timeout, timestamps, retain 10 builds, disable concurrent builds | Allow time for EKS provisioning and improve logs |
 | Image, registry, and app values repeated in commands | Centralized in `environment {}` | One source of truth |
 | Push/deploy were not explicitly branch-gated | `Push` and `Deploy` run only on `main`; `Test` runs on every branch for deploy actions | Safe PR/feature-branch validation |
-| One deployment path | `DEPLOY_TARGET` offers `docker-compose` or `kubernetes` | Choose the target without editing the pipeline |
+| One deployment path | `DEPLOY_TARGET` offers `docker-compose` or `kubernetes` (EKS) | Choose the target without editing the pipeline |
 | No Compose shutdown action | `DEPLOY_ACTION=docker-compose-down` stops the remote Compose stack and skips Test/Build/Push | Stop the application without rebuilding or pushing images |
 | No pipeline metrics | `post { always { ... } }` publishes duration, success, deployment count, and failure streak to CloudWatch | Observe CI/CD health |
 
@@ -53,36 +53,42 @@ Configure these credentials (the IDs are referenced by the pipeline):
 | `db-password` | secret text | Compose deployment or `TF_VAR_db_password` |
 | `aws-credentials` | AWS credentials | CloudWatch metrics and Terraform AWS access |
 | `terraform-state-bucket` | secret text | S3 bucket name for remote state |
-| `kubeconfig` | secret file | Temporary path used by kind/Kubernetes Terraform |
 | `telegram-chat-id` | secret text | Alertmanager Telegram receiver |
 | `shop-ssh-key` | SSH private key | Compose deployment or shutdown on the EC2 host |
 
 For the Compose target, define Jenkins global environment values `SHOP_HOST` (the Terraform EC2 `public_dns` output) and `SHOP_USER` (`ec2-user`). Set the EC2 `admin_cidr` Terraform variable to the Jenkins agent's fixed egress CIDR if using SSH; SSH ingress is disabled by default.
 
-The agent needs Docker, Terraform 1.10+, AWS CLI, kubectl, and permission to run kind/Docker for Kubernetes deployments. AWS credentials need S3 state access, CloudWatch metric publishing, SSM `GetParameter`, and the permissions required to manage the resources in the Terraform roots. The Jenkins AWS credential must be available to PR builds too because the `post` block publishes metrics for every result.
+For EKS deployments, set the Jenkins global environment variable `TF_VAR_subnet_ids` to a JSON list of at least two public subnet IDs in different Availability Zones, for example `["subnet-0123456789abcdef0","subnet-0abcdef0123456789"]`. The cluster root defaults to VPC `vpc-0f812eeeae90de7e2`; override it with `TF_VAR_vpc_id` if needed. The public subnets must route to an Internet Gateway and auto-assign public IPv4 addresses so the worker nodes can join the cluster and pull images.
+
+The EKS API endpoint is public and currently allows `0.0.0.0/0` as requested; restrict it with `TF_VAR_endpoint_public_access_cidrs` (a JSON list of trusted CIDRs, ideally the Jenkins agent's fixed egress CIDR) before using this beyond a lab. IAM authentication is still required.
+
+The agent needs Docker, Terraform 1.10+, AWS CLI, kubectl, and AWS credentials. The AWS credential needs access to the Terraform S3 state files, CloudWatch metric publishing/logs, SSM `GetParameter`, and permission to manage EKS, VPC/subnet metadata, IAM roles/policies, KMS keys, EKS add-ons, and the required `iam:PassRole` operations. The EKS cluster grants the Terraform caller administrator access through an EKS access entry. The Jenkins AWS credential must be available to PR builds too because the `post` block publishes metrics for every result.
 
 ## Mission 2: Kubernetes kitchen
 
-The local kind cluster is managed by Terraform in `terraform/cluster/`; its state key is `module14/fuchka-express-cloudnative/kind.tfstate`. Workload and chart state is separate at `module14/fuchka-express-cloudnative/kubernetes.tfstate`. Both use S3 native lockfiles. The Observability root has a third key, `module14/fuchka-express-cloudnative/observability.tfstate`; none reuse the Module 13 key.
+The EKS cluster and managed node group are managed by Terraform in `terraform/cluster/`; their state key is `module14/fuchka-express-cloudnative/eks.tfstate`. Workload and chart state is separate at `module14/fuchka-express-cloudnative/kubernetes.tfstate`. Both use S3 native lockfiles. The Observability root has a third key, `module14/fuchka-express-cloudnative/observability.tfstate`; none reuse the Module 13 key. The former kind state key `module14/fuchka-express-cloudnative/kind.tfstate` is not migrated or deleted by this change.
 
 Create an encrypted, versioned S3 state bucket with public access blocked before running Terraform. Set `TF_STATE_BUCKET` and `AWS_REGION` in Jenkins. For local setup:
 
 ```sh
 export TF_STATE_BUCKET='your-terraform-state-bucket'
 export AWS_REGION='us-east-1'
-export KUBECONFIG="$HOME/.kube/fuchka-cloudnative.config"
+export TF_VAR_subnet_ids='["subnet-0123456789abcdef0","subnet-0abcdef0123456789"]'
 
 terraform -chdir=terraform/cluster init \
   -backend-config="bucket=$TF_STATE_BUCKET" \
   -backend-config="region=$AWS_REGION"
-terraform -chdir=terraform/cluster apply -var="kubeconfig_path=$KUBECONFIG"
+terraform -chdir=terraform/cluster apply -var="aws_region=$AWS_REGION"
+aws eks update-kubeconfig \
+  --region "$AWS_REGION" \
+  --name "$(terraform -chdir=terraform/cluster output -raw cluster_name)"
 ```
 
-Before deploying, store the Telegram bot token as an SSM `SecureString` named `/fuchka/muntaseri/telegram-bot-token`. Supply the chat ID and database password through Jenkins Credentials (or secure environment variables locally); never commit either value. The Kubernetes root reads the bot token from SSM and creates:
+Before deploying, store the Telegram bot token as an SSM `SecureString` named `/fuchka/muntaseri/telegram-bot-token`. Supply the chat ID and database password through Jenkins Credentials (or secure environment variables locally); never commit either value. Jenkins generates a temporary kubeconfig with `aws eks update-kubeconfig` using its AWS credential; no kubeconfig file credential is required. The Kubernetes root reads the bot token from SSM and creates:
 
 - Namespace `fuchka-muntaseri`, app ConfigMap, and a DB Secret.
 - Frontend/backend Deployments and Services; the frontend is NodePort 30080.
-- PostgreSQL StatefulSet with a PVC.
+- PostgreSQL StatefulSet with an encrypted `gp3` EBS volume provisioned by the EBS CSI add-on and EKS Pod Identity.
 - Backend liveness/readiness probes at `/health`.
 - CPU/memory requests and limits on all application containers.
 - Backend HPA: CPU 70%, 2–5 replicas.
@@ -90,7 +96,7 @@ Before deploying, store the Telegram bot token as an SSM `SecureString` named `/
 
 Terraform's `sensitive` marking prevents accidental CLI display, but Kubernetes Secrets and provider values are still present in Terraform state. Protect the S3 bucket, encrypt it, restrict access, and do not publish state files.
 
-The pipeline with `DEPLOY_TARGET=kubernetes` applies `terraform/cluster` and `terraform/kubernetes` with the short Git SHA as `image_tag`, then waits for backend and frontend rollouts. On a rollout error it runs `kubectl rollout undo` for both deployments and fails the build. To stop the Compose stack on the EC2 host, run the main-branch job with `DEPLOY_TARGET=docker-compose` and `DEPLOY_ACTION=docker-compose-down`. This runs `docker compose down` without `-v`, so the named PostgreSQL data volume is preserved; the previously deployed Compose directory and `.env` file must still exist on the host.
+The pipeline with `DEPLOY_TARGET=kubernetes` applies `terraform/cluster` and `terraform/kubernetes` with the short Git SHA as `image_tag`, generates an EKS kubeconfig from the Jenkins AWS credential, then waits for backend and frontend rollouts. On a rollout error it runs `kubectl rollout undo` for both deployments and fails the build. To stop the Compose stack on the EC2 host, run the main-branch job with `DEPLOY_TARGET=docker-compose` and `DEPLOY_ACTION=docker-compose-down`. This runs `docker compose down` without `-v`, so the named PostgreSQL data volume is preserved; the previously deployed Compose directory and `.env` file must still exist on the host.
 
 Check metrics and access the app:
 
@@ -167,7 +173,7 @@ CI/CD monitoring practices configured in this repository (verify runtime behavio
 1. Immutable short-SHA image tags are used by Terraform deployments (`IMAGE_TAG`).
 2. Tests run on every branch; only `main` pushes images and deploys (`when { branch 'main' }`).
 3. Pipeline execution is time-bounded, timestamped, serialized, and retains the latest ten builds.
-4. Docker, DB, kubeconfig, AWS, and Telegram configuration is supplied through Jenkins credentials/SSM rather than committed secrets.
+4. Docker, DB, AWS, and Telegram configuration is supplied through Jenkins credentials/SSM rather than committed secrets; Jenkins creates kubeconfig temporarily with AWS CLI.
 5. Pipeline duration, result, deployment count, and failure streak are emitted to CloudWatch with job/branch dimensions.
 6. Backend rollout failures trigger automatic `kubectl rollout undo`.
 7. Terraform state uses encrypted S3 storage, separate keys, and native state locking.
@@ -196,7 +202,9 @@ CI/CD monitoring practices configured in this repository (verify runtime behavio
 
 ### Cleanup checklist
 
-- [ ] Destroy `terraform/kubernetes` first, then `terraform/cluster` (kind is local; no EKS cluster is used).
+- [ ] Destroy `terraform/kubernetes` first, then `terraform/cluster` (EKS).
+- [ ] The EBS StorageClass uses a `Retain` reclaim policy; after confirming backups, delete the retained PostgreSQL PVC/PV and EBS volume if they remain.
+- [ ] The previous kind state key `module14/fuchka-express-cloudnative/kind.tfstate` is separate and is not changed by the EKS migration; clean it up with the previous kind configuration if a local kind cluster still exists.
 - [ ] Destroy `terraform/observability`; verify its EC2 instance, Lambda, alarms, dashboard, metric filter, log group, SNS subscriptions/topic, and Route 53 health check are removed.
 - [ ] Set `enable_devops_guru=false`, apply, and verify tag-scoped coverage is disabled.
 - [ ] Delete the SSM Telegram SecureString when no longer needed.
@@ -204,4 +212,4 @@ CI/CD monitoring practices configured in this repository (verify runtime behavio
 - [ ] Keep the shared Terraform state bucket only if other workspaces use it; otherwise remove it only after saving any required state evidence.
 - [ ] Add Terraform destroy output and resource-console screenshots to `evidence/`.
 
-The EC2 instance, Lambda, alarms, DevOps Guru collection, and optional Route 53 health check can incur charges. Do not leave them running after the exercise.
+The EKS control plane, two `t3.medium` workers, EBS volumes, EC2 instance, Lambda, alarms, DevOps Guru collection, and optional Route 53 health check can incur charges. Do not leave them running after the exercise.
