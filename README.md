@@ -2,7 +2,7 @@
 
 Module 14 lab: Jenkins CI/CD, a Terraform-managed local Kubernetes cluster, CloudWatch, Prometheus/Grafana, SNS/Telegram notifications, and scoped DevOps Guru coverage.
 
-> **Important:** This repository contains deployable configuration and runbooks. No AWS infrastructure, Kubernetes workload, alarm, canary, or DevOps Guru coverage has been applied from this workspace. The evidence and measured DORA values below must be added after running the lab; this README does not claim screenshots or test results that have not been collected.
+> **Important:** This repository contains deployable configuration and runbooks. No AWS infrastructure, Kubernetes workload, alarm, canary, or DevOps Guru coverage has been applied from this workspace. The evidence and measured DORA values below will be added after running the lab in real environment.
 
 ## Architecture
 
