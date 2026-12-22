@@ -36,8 +36,9 @@ The Jenkinsfile is [app/Jenkinsfile](./app/Jenkinsfile). Configure the job as a 
 |---|---|---|
 | No stage timeout or build retention | 30-minute timeout, timestamps, retain 10 builds, disable concurrent builds | Bound resource use and improve logs |
 | Image, registry, and app values repeated in commands | Centralized in `environment {}` | One source of truth |
-| Push/deploy were not explicitly branch-gated | `Push` and `Deploy` run only on `main`; `Test` has no branch condition | Safe PR/feature-branch validation |
+| Push/deploy were not explicitly branch-gated | `Push` and `Deploy` run only on `main`; `Test` runs on every branch for deploy actions | Safe PR/feature-branch validation |
 | One deployment path | `DEPLOY_TARGET` offers `docker-compose` or `kubernetes` | Choose the target without editing the pipeline |
+| No Compose shutdown action | `DEPLOY_ACTION=docker-compose-down` stops the remote Compose stack and skips Test/Build/Push | Stop the application without rebuilding or pushing images |
 | No pipeline metrics | `post { always { ... } }` publishes duration, success, deployment count, and failure streak to CloudWatch | Observe CI/CD health |
 
 Pipeline changes are intended to be made on a branch and merged by PR. Do not edit the Jenkins job in the UI or use Replay.
@@ -54,7 +55,7 @@ Configure these credentials (the IDs are referenced by the pipeline):
 | `terraform-state-bucket` | secret text | S3 bucket name for remote state |
 | `kubeconfig` | secret file | Temporary path used by kind/Kubernetes Terraform |
 | `telegram-chat-id` | secret text | Alertmanager Telegram receiver |
-| `shop-ssh-key` | SSH private key | Optional Compose deployment to the EC2 host |
+| `shop-ssh-key` | SSH private key | Compose deployment or shutdown on the EC2 host |
 
 For the Compose target, define Jenkins global environment values `SHOP_HOST` (the Terraform EC2 `public_dns` output) and `SHOP_USER` (`ec2-user`). Set the EC2 `admin_cidr` Terraform variable to the Jenkins agent's fixed egress CIDR if using SSH; SSH ingress is disabled by default.
 
@@ -89,7 +90,7 @@ Before deploying, store the Telegram bot token as an SSM `SecureString` named `/
 
 Terraform's `sensitive` marking prevents accidental CLI display, but Kubernetes Secrets and provider values are still present in Terraform state. Protect the S3 bucket, encrypt it, restrict access, and do not publish state files.
 
-The pipeline with `DEPLOY_TARGET=kubernetes` applies `terraform/cluster` and `terraform/kubernetes` with the short Git SHA as `image_tag`, then waits for backend and frontend rollouts. On a rollout error it runs `kubectl rollout undo` for both deployments and fails the build.
+The pipeline with `DEPLOY_TARGET=kubernetes` applies `terraform/cluster` and `terraform/kubernetes` with the short Git SHA as `image_tag`, then waits for backend and frontend rollouts. On a rollout error it runs `kubectl rollout undo` for both deployments and fails the build. To stop the Compose stack on the EC2 host, run the main-branch job with `DEPLOY_TARGET=docker-compose` and `DEPLOY_ACTION=docker-compose-down`. This runs `docker compose down` without `-v`, so the named PostgreSQL data volume is preserved; the previously deployed Compose directory and `.env` file must still exist on the host.
 
 Check metrics and access the app:
 

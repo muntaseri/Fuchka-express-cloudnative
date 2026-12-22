@@ -9,6 +9,7 @@ pipeline {
   }
   parameters {
     choice(name: 'DEPLOY_TARGET', choices: ['docker-compose', 'kubernetes'], description: 'Deployment platform (used on main only)')
+    choice(name: 'DEPLOY_ACTION', choices: ['deploy', 'docker-compose-down'], description: 'Choose deploy or stop the Docker Compose stack (stop requires DEPLOY_TARGET=docker-compose)')
   }
   environment {
     APP_NAME = 'fuchka-express'
@@ -27,10 +28,25 @@ pipeline {
         script { env.IMAGE_TAG = sh(script: 'git rev-parse --short=7 HEAD', returnStdout: true).trim() }
       }
     }
+    stage('Validate Stop Request') {
+      when { expression { params.DEPLOY_ACTION == 'docker-compose-down' } }
+      steps {
+        script {
+          if (env.BRANCH_NAME != 'main') {
+            error('docker-compose-down is only allowed on the main branch.')
+          }
+          if (params.DEPLOY_TARGET != 'docker-compose') {
+            error('docker-compose-down requires DEPLOY_TARGET=docker-compose.')
+          }
+        }
+      }
+    }
     stage('Test') {
+      when { expression { params.DEPLOY_ACTION != 'docker-compose-down' } }
       steps { dir('app/backend') { sh 'npm ci && npm test' } }
     }
     stage('Build') {
+      when { expression { params.DEPLOY_ACTION != 'docker-compose-down' } }
       steps {
         sh '''
           docker build -f app/frontend/Dockerfile -t "$REGISTRY/$DOCKERHUB_NAMESPACE/$FRONTEND_IMAGE:$IMAGE_TAG" app
@@ -39,7 +55,12 @@ pipeline {
       }
     }
     stage('Push') {
-      when { branch 'main' }
+      when {
+        allOf {
+          branch 'main'
+          expression { params.DEPLOY_ACTION == 'deploy' }
+        }
+      }
       steps {
         withCredentials([usernamePassword(credentialsId: 'dockerhub-creds', usernameVariable: 'DOCKER_USER', passwordVariable: 'DOCKER_PASSWORD')]) {
           sh 'set +x; printf \'%s\' "$DOCKER_PASSWORD" | docker login "$REGISTRY" --username "$DOCKER_USER" --password-stdin'
@@ -60,7 +81,14 @@ pipeline {
       when { branch 'main' }
       steps {
         script {
-          if (params.DEPLOY_TARGET == 'kubernetes') {
+          if (params.DEPLOY_ACTION == 'docker-compose-down') {
+            sshagent(credentials: ['shop-ssh-key']) {
+              sh '''
+                ssh -o BatchMode=yes "$SHOP_USER@$SHOP_HOST" \
+                  "cd /home/ubuntu/fuchka-express && APP_IMAGE_TAG='$IMAGE_TAG' DOCKERHUB_NAMESPACE='$DOCKERHUB_NAMESPACE' docker compose down"
+              '''
+            }
+          } else if (params.DEPLOY_TARGET == 'kubernetes') {
             withCredentials([
               string(credentialsId: 'db-password', variable: 'TF_VAR_db_password'),
               string(credentialsId: 'telegram-chat-id', variable: 'TF_VAR_telegram_chat_id'),
@@ -115,7 +143,9 @@ pipeline {
               }
             }
           }
-          env.DEPLOYMENT_OCCURRED = 'true'
+          if (params.DEPLOY_ACTION == 'deploy') {
+            env.DEPLOYMENT_OCCURRED = 'true'
+          }
         }
       }
     }
