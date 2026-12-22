@@ -184,6 +184,8 @@ Initialize the Observability root with the separate S3 backend key. Its `notific
 
 The `kube-prometheus-stack` Helm release includes Prometheus/Grafana and a PrometheusRule for backend restarts. Grafana's provisioned **Kitchen Floor** dashboard tracks node readiness, CPU/memory by pod, restarts, and backend HPA replicas. Alertmanager sends both firing and resolved notifications to `muntaseri@gmail.com` through SES SMTP.
 
+![Kitchen Floor Grafana dashboard showing node health, pod metrics, and backend HPA replicas](screenshots/kitchen-dash.jpg)
+
 Terraform also defines CPU (>80% for five one-minute periods), disk (>85%), backend errors (>5 per minute), Route 53 health-check failure (when a hostname is provided), the `Fuchka-<github-username>-Shop-On-Fire` composite alarm (CPU **and** errors), and SNS ALARM/OK actions. The main-branch failure alarm uses a Jenkins-published `PipelineFailureStreak` metric so it can signal three consecutive failures rather than three failures in an arbitrary time bucket.
 
 ![Shop-On-Fire composite alarm OK notification](screenshots/on-fire.jpg)
@@ -250,8 +252,8 @@ CI/CD monitoring practices configured in this repository (verify runtime behavio
 |---|---|
 | `kubectl top nodes` and pods | Captured: [kubectl-info.jpg](./screenshots/kubectl-info.jpg) |
 | App and EKS resources | Captured: [frontend-browser.jpg](./screenshots/frontend-browser.jpg), [frontend.jpg](./screenshots/frontend.jpg), [k8s-status.jpg](./screenshots/k8s-status.jpg), [awa-mail4.jpg](./screenshots/awa-mail4.jpg), [db-statefulstate.jpg](./screenshots/db-statefulstate.jpg), [addons.jpg](./screenshots/addons.jpg) |
-| HPA scale-up/down and `kubectl get hpa -w` | Watch output: [kubectl-get-hpa-watch.txt](./scripts/evidence/kubectl-get-hpa-watch.txt); load Job: [hpa-load.jpg](./screenshots/hpa-load.jpg); scale-up/down capture still pending (`evidence/hpa-scale.png`) |
-| Kitchen Floor dashboard | Pending: `evidence/kitchen-floor.png` |
+| HPA scale-up/down and `kubectl get hpa -w` | Watch output: [kubectl-get-hpa-watch.txt](./scripts/evidence/kubectl-get-hpa-watch.txt); scale-up/down: [Kitchen Floor dashboard](./screenshots/kitchen-dash.jpg); load Job: [hpa-load.jpg](./screenshots/hpa-load.jpg) |
+| Kitchen Floor dashboard | Captured: [kitchen-dash.jpg](./screenshots/kitchen-dash.jpg) |
 | CloudWatch dashboard and anomaly band/trigger | Dashboard captured: [cloudwatch-dash.jpg](./screenshots/cloudwatch-dash.jpg); anomaly band/trigger still pending (`evidence/cloudwatch-anomaly.png`) |
 | DevOps Guru insight and disabled state | Pending: `evidence/devops-guru.png`, `evidence/devops-guru-disabled.png` |
 | CloudWatch SNS OK email examples | Captured: [error alarm](./screenshots/aws-mail.jpg), [Jenkins alarm](./screenshots/aws-mail2.jpg), [disk alarm](./screenshots/aws-mail3.jpg), [composite alarm](./screenshots/on-fire.jpg), [CPU anomaly alarm](./screenshots/cpu-anomaly.jpg) |
