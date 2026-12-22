@@ -30,16 +30,15 @@ The app and core Kubernetes objects live in `app/` and `terraform/kubernetes/`. 
 
 ## Mission 1: Pipeline makeover
 
-The Jenkinsfile is [app/Jenkinsfile](./app/Jenkinsfile). Configure the job as a **Multibranch Pipeline** so Declarative `when { branch 'main' }` works as intended.
+The deployment pipeline is [app/Jenkinsfile](./app/Jenkinsfile). Configure its job as a **Multibranch Pipeline** so Declarative `when { branch 'main' }` works as intended. Configure a separate cleanup Multibranch Pipeline with Script Path `app/Jenkinsfile.remove`, restricted to `main`.
 
 | Before | After | Why |
 |---|---|---|
 | No stage timeout or build retention | 60-minute timeout, timestamps, retain 10 builds, disable concurrent builds | Allow time for EKS provisioning and improve logs |
 | Image, registry, and app values repeated in commands | Centralized in `environment {}` | One source of truth |
-| Push/deploy were not explicitly branch-gated | `Push` and `Deploy` run only on `main`; `Test` runs on every branch for deploy actions | Safe PR/feature-branch validation |
+| Push/deploy were not explicitly branch-gated | `Push` and `Deploy` run only on `main`; `Test` runs on every branch | Safe PR/feature-branch validation |
 | One deployment path | `DEPLOY_TARGET` offers `docker-compose` or `kubernetes` (EKS) | Choose the target without editing the pipeline |
-| No Compose shutdown action | `DEPLOY_ACTION=docker-compose-down` stops the remote Compose stack and skips Test/Build/Push | Stop the application without rebuilding or pushing images |
-| No EKS teardown action | `DEPLOY_ACTION=eks-destroy` with `DEPLOY_TARGET=kubernetes` and `CONFIRM_EKS_DESTROY=true` removes the workload, PostgreSQL EBS volume, and EKS cluster | Tear down EKS resources deliberately; PostgreSQL data is permanently deleted, while the Terraform state bucket is preserved |
+| Deploy and teardown shared one parameterized pipeline | `app/Jenkinsfile.remove` is a separate, main-only cleanup pipeline for Compose and EKS | Keep routine deployment separate from destructive cleanup |
 | No pipeline metrics | `post { always { ... } }` publishes duration, success, deployment count, and failure streak to CloudWatch | Observe CI/CD health |
 
 Pipeline changes are intended to be made on a branch and merged by PR. Do not edit the Jenkins job in the UI or use Replay.
@@ -97,9 +96,9 @@ Before deploying, store the Telegram bot token as an SSM `SecureString` named `/
 
 Terraform's `sensitive` marking prevents accidental CLI display, but Kubernetes Secrets and provider values are still present in Terraform state. Protect the S3 bucket, encrypt it, restrict access, and do not publish state files.
 
-The pipeline with `DEPLOY_TARGET=kubernetes` applies `terraform/cluster` and `terraform/kubernetes` with the short Git SHA as `image_tag`, generates an EKS kubeconfig from the Jenkins AWS credential, then waits for backend and frontend rollouts. On a rollout error it runs `kubectl rollout undo` for both deployments and fails the build. To stop the Compose stack on the EC2 host, run the main-branch job with `DEPLOY_TARGET=docker-compose` and `DEPLOY_ACTION=docker-compose-down`. This runs `docker compose down` without `-v`, so the named PostgreSQL data volume is preserved; the previously deployed Compose directory and `.env` file must still exist on the host.
+The deployment pipeline with `DEPLOY_TARGET=kubernetes` applies `terraform/cluster` and `terraform/kubernetes` with the short Git SHA as `image_tag`, generates an EKS kubeconfig from the Jenkins AWS credential, then waits for backend and frontend rollouts. On a rollout error it runs `kubectl rollout undo` for both deployments and fails the build.
 
-To destroy EKS, run the main-branch job with `DEPLOY_TARGET=kubernetes`, `DEPLOY_ACTION=eks-destroy`, and `CONFIRM_EKS_DESTROY=true`. This destructive action skips Test/Build/Push, deletes the Kubernetes workload and database PVC, changes its retained PV reclaim policy so the EBS volume is deleted, waits for that volume deletion, then destroys the Kubernetes and EKS Terraform roots. It requires the existing AWS credentials, Terraform state bucket, database-password and Telegram-chat-ID credentials, and `TF_VAR_subnet_ids`. If cleanup fails, the pipeline stops before destroying the EKS cluster. The Terraform state bucket is not deleted. PostgreSQL data cannot be recovered; take a backup first if it may be needed.
+Use the separate cleanup job's **Build with Parameters** action to remove a stack. `REMOVE_TARGET=docker-compose` runs `docker compose down` on the EC2 host without `-v`; the named PostgreSQL data volume is preserved, and the deployed directory and `.env` must still exist. `REMOVE_TARGET=kubernetes` with `CONFIRM_EKS_DESTROY=true` removes the Kubernetes workload and database PVC, changes its retained PV reclaim policy so the EBS volume is deleted, waits for that deletion, then destroys the Kubernetes and EKS Terraform roots. It requires the AWS, Terraform state bucket, database-password, and Telegram-chat-ID credentials plus `TF_VAR_subnet_ids`. If cleanup fails, the pipeline stops before destroying EKS. The Terraform state bucket is preserved. PostgreSQL data cannot be recovered; take a backup first. The cleanup job defaults to the disabled `REMOVE_TARGET=none`, performs no removal automatically, and is restricted to `main`.
 
 Check metrics and access the app:
 
@@ -205,7 +204,7 @@ CI/CD monitoring practices configured in this repository (verify runtime behavio
 
 ### Cleanup checklist
 
-- [ ] To tear down through Jenkins, use `DEPLOY_TARGET=kubernetes`, `DEPLOY_ACTION=eks-destroy`, and `CONFIRM_EKS_DESTROY=true` on `main`. This permanently deletes the PostgreSQL PVC/PV and EBS volume before destroying EKS; take any required backups first.
+- [ ] To tear down through Jenkins, run the separate cleanup job on `main` with `REMOVE_TARGET=kubernetes` and `CONFIRM_EKS_DESTROY=true`. This permanently deletes the PostgreSQL PVC/PV and EBS volume before destroying EKS; take any required backups first.
 - [ ] If destroying manually, destroy `terraform/kubernetes` first, then remove any retained PostgreSQL PVC/PV and EBS volume, and finally destroy `terraform/cluster`.
 - [ ] The previous kind state key `module14/fuchka-express-cloudnative/kind.tfstate` is separate and is not changed by the EKS migration; clean it up with the previous kind configuration if a local kind cluster still exists.
 - [ ] Destroy `terraform/observability`; verify its EC2 instance, Lambda, alarms, dashboard, metric filter, log group, SNS subscriptions/topic, and Route 53 health check are removed.
