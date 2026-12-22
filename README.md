@@ -120,7 +120,28 @@ For the scale test, install `hey`, then run:
 ./scripts/hpa-load-test.sh
 ```
 
-The script watches the HPA, port-forwards to the backend, applies a configurable load (`LOAD_DURATION`, `CONCURRENCY`), and writes watch output to `evidence/kubectl-get-hpa-watch.txt`. Allow at least 90 seconds after the load for scale-down. Capture terminal output and Grafana panels as screenshots in `evidence/`; no run evidence is included yet.
+The script watches the HPA, port-forwards to the backend, applies a configurable load (`LOAD_DURATION`, `CONCURRENCY`), and writes watch output to `evidence/kubectl-get-hpa-watch.txt`. Allow at least 90 seconds after the load for scale-down. Some application and cluster screenshots are included below; capture the dedicated scale-test output and Grafana panels in `evidence/`.
+
+### Captured EKS screenshots
+
+<details>
+<summary>Application, cluster, and kubectl screenshots</summary>
+
+![Fuchka Express running on Kubernetes](screenshots/frontend-browser.jpg)
+
+![EKS frontend service details](screenshots/frontend.jpg)
+
+![EKS workload status overview](screenshots/k8s-status.jpg)
+
+![EKS cluster resources running](screenshots/awa-mail4.jpg)
+
+![PostgreSQL StatefulSet ready](screenshots/db-statefulstate.jpg)
+
+![EKS add-ons active](screenshots/addons.jpg)
+
+![kubectl node, pod, and HPA metrics](screenshots/kubectl-info.jpg)
+
+</details>
 
 ## Mission 3: CloudWatch eyes
 
@@ -135,6 +156,19 @@ The script watches the HPA, port-forwards to the backend, applies a configurable
 Backend error logs are prefixed with `ERROR` so the CloudWatch metric filter and Logs Insights widget can find them.
 
 SNS email subscriptions require the recipient to confirm the subscription.
+
+### Captured CloudWatch notifications
+
+These emails show alarms in the OK state after missing data was treated as non-breaching; they do not show threshold-breach transitions.
+
+<details>
+<summary>CloudWatch error and disk alarm emails</summary>
+
+![Fuchka backend error alarm OK notification](screenshots/aws-mail.jpg)
+
+![Fuchka disk alarm OK notification](screenshots/aws-mail3.jpg)
+
+</details>
 
 Initialize the Observability root with the separate S3 backend key. Its `notification_email` defaults to `muntaseri@gmail.com`; confirm the SNS subscription email after applying. Set `admin_cidr` only if Compose-over-SSH is needed. The `health_check_fqdn` variable enables a Route 53 HTTPS health check and alarm; it defaults to empty because a real public hostname is required.
 
@@ -159,6 +193,15 @@ DevOps Guru is controlled by `enable_devops_guru` (default `false` to avoid unex
 Jenkins publishes `PipelineDuration` (seconds), `PipelineSuccess` (1/0), `DeploymentCount`, and `PipelineFailureStreak` with `Job` and `Branch` dimensions. The CloudWatch alarm fires when the `main` failure streak reaches three.
 
 No Jenkins instance/build history was available in this workspace, so the required 10-run experiment and DORA measurements have **not** been performed. Fill this table using actual build/deployment history; do not treat blanks as zero:
+
+<details>
+<summary>Jenkins CloudWatch alarm email</summary>
+
+This screenshot shows the main-branch failure-streak alarm in the OK state after missing data was treated as non-breaching.
+
+![Jenkins failure-streak alarm OK notification](screenshots/aws-mail2.jpg)
+
+</details>
 
 | DORA metric | Measured value | Measurement window/source |
 |---|---:|---|
@@ -191,12 +234,13 @@ CI/CD monitoring practices configured in this repository (verify runtime behavio
 
 | Evidence | Suggested file |
 |---|---|
-| `kubectl top nodes` and pods | `evidence/kubectl-top.png` |
+| `kubectl top nodes` and pods | Captured in `screenshots/kubectl-info.jpg` |
 | HPA scale-up/down and `kubectl get hpa -w` | `evidence/hpa-scale.png`, `evidence/kubectl-get-hpa-watch.txt` |
 | Kitchen Floor dashboard | `evidence/kitchen-floor.png` |
 | CloudWatch dashboard and anomaly band/trigger | `evidence/cloudwatch-ops.png`, `evidence/cloudwatch-anomaly.png` |
 | DevOps Guru insight and disabled state | `evidence/devops-guru.png`, `evidence/devops-guru-disabled.png` |
-| SNS and Alertmanager email ALARM/OK delivery | `evidence/notifications.png` |
+| CloudWatch SNS OK email examples | `screenshots/aws-mail.jpg`, `screenshots/aws-mail2.jpg`, `screenshots/aws-mail3.jpg` |
+| SNS and Alertmanager email ALARM/OK transitions | `evidence/notifications.png` |
 | Cleanup output | `evidence/terraform-destroy.txt` |
 
 ### Cleanup checklist
