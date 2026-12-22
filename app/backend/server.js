@@ -12,7 +12,7 @@ function createApp(pool) {
       await pool.query('SELECT 1');
       response.status(200).json({ status: 'ok', database: 'ok' });
     } catch (error) {
-      console.error('Database health check failed:', error.message);
+      console.error('ERROR Database health check failed:', error.message);
       response.status(503).json({ status: 'error', database: 'unavailable' });
     }
   });
@@ -22,7 +22,7 @@ function createApp(pool) {
       const result = await pool.query('SELECT current_timestamp AS checked_at');
       response.json({ service: 'fuchka-api', database: 'connected', checkedAt: result.rows[0].checked_at });
     } catch (error) {
-      console.error('Status query failed:', error.message);
+      console.error('ERROR Status query failed:', error.message);
       response.status(503).json({ service: 'fuchka-api', database: 'unavailable' });
     }
   });
@@ -42,7 +42,7 @@ if (require.main === module) {
   async function shutdown() {
     server.close(async (error) => {
       if (error) {
-        console.error('HTTP server shutdown failed:', error);
+        console.error('ERROR HTTP server shutdown failed:', error);
         process.exitCode = 1;
       }
       await pool.end();

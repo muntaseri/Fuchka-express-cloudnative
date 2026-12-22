@@ -126,11 +126,13 @@ The script watches the HPA, port-forwards to the backend, applies a configurable
 
 `terraform/observability/` creates:
 
-- A small EC2 instance with `Owner=muntaseri`, no inbound ports by default, an IAM instance profile, and no server-side access keys.
+- A `t3.micro` EC2 instance with `Owner=muntaseri`, no inbound ports by default, an IAM instance profile, and no server-side access keys. Check current Free Tier eligibility for the AWS account and region.
 - CloudWatch Agent installation/configuration from user data for memory %, disk %, swap %, and Docker JSON logs.
 - `/fuchka/muntaseri/backend` with 7-day retention and an `ERROR` metric filter (`FuchkaErrors`).
 - `Fuchka-Ops-muntaseri` with CPU, memory, disk, error-count, and last-20-error Logs Insights widgets.
 - SNS email subscription for CloudWatch alarm and OK notifications.
+
+Backend error logs are prefixed with `ERROR` so the CloudWatch metric filter and Logs Insights widget can find them.
 
 SNS email subscriptions require the recipient to confirm the subscription.
 
