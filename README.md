@@ -230,18 +230,19 @@ CI/CD monitoring practices configured in this repository (verify runtime behavio
 | CloudWatch | EC2/agent metrics, logs, alarms, dashboards, SNS, and AWS resource signals | AWS-native and low setup friction here; billing/metric dimensions and retention need active control |
 | Prometheus | Kubernetes pod/HPA metrics and PromQL-based alert rules | Kubernetes-native flexibility; requires Prometheus/Grafana capacity and retention management |
 
-### Evidence still to capture
+### Evidence: captured and pending
 
-| Evidence | Suggested file |
+| Evidence | Status / file |
 |---|---|
-| `kubectl top nodes` and pods | Captured in `screenshots/kubectl-info.jpg` |
-| HPA scale-up/down and `kubectl get hpa -w` | `evidence/hpa-scale.png`, `evidence/kubectl-get-hpa-watch.txt` |
-| Kitchen Floor dashboard | `evidence/kitchen-floor.png` |
-| CloudWatch dashboard and anomaly band/trigger | `evidence/cloudwatch-ops.png`, `evidence/cloudwatch-anomaly.png` |
-| DevOps Guru insight and disabled state | `evidence/devops-guru.png`, `evidence/devops-guru-disabled.png` |
-| CloudWatch SNS OK email examples | `screenshots/aws-mail.jpg`, `screenshots/aws-mail2.jpg`, `screenshots/aws-mail3.jpg` |
-| SNS and Alertmanager email ALARM/OK transitions | `evidence/notifications.png` |
-| Cleanup output | `evidence/terraform-destroy.txt` |
+| `kubectl top nodes` and pods | Captured: [kubectl-info.jpg](./screenshots/kubectl-info.jpg) |
+| App and EKS resources | Captured: [frontend-browser.jpg](./screenshots/frontend-browser.jpg), [frontend.jpg](./screenshots/frontend.jpg), [k8s-status.jpg](./screenshots/k8s-status.jpg), [awa-mail4.jpg](./screenshots/awa-mail4.jpg), [db-statefulstate.jpg](./screenshots/db-statefulstate.jpg), [addons.jpg](./screenshots/addons.jpg) |
+| HPA scale-up/down and `kubectl get hpa -w` | Watch output: [kubectl-get-hpa-watch.txt](./scripts/evidence/kubectl-get-hpa-watch.txt); scale-up/down capture still pending (`evidence/hpa-scale.png`) |
+| Kitchen Floor dashboard | Pending: `evidence/kitchen-floor.png` |
+| CloudWatch dashboard and anomaly band/trigger | Pending: `evidence/cloudwatch-ops.png`, `evidence/cloudwatch-anomaly.png` |
+| DevOps Guru insight and disabled state | Pending: `evidence/devops-guru.png`, `evidence/devops-guru-disabled.png` |
+| CloudWatch SNS OK email examples | Captured: [error alarm](./screenshots/aws-mail.jpg), [Jenkins alarm](./screenshots/aws-mail2.jpg), [disk alarm](./screenshots/aws-mail3.jpg) |
+| SNS and Alertmanager email ALARM/OK transitions | Pending: `evidence/notifications.png`; the captured AWS emails show OK after missing data, not threshold breaches |
+| Cleanup output | Pending: `evidence/terraform-destroy.txt` |
 
 ### Cleanup checklist
 
