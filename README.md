@@ -39,6 +39,7 @@ The Jenkinsfile is [app/Jenkinsfile](./app/Jenkinsfile). Configure the job as a 
 | Push/deploy were not explicitly branch-gated | `Push` and `Deploy` run only on `main`; `Test` runs on every branch for deploy actions | Safe PR/feature-branch validation |
 | One deployment path | `DEPLOY_TARGET` offers `docker-compose` or `kubernetes` (EKS) | Choose the target without editing the pipeline |
 | No Compose shutdown action | `DEPLOY_ACTION=docker-compose-down` stops the remote Compose stack and skips Test/Build/Push | Stop the application without rebuilding or pushing images |
+| No EKS teardown action | `DEPLOY_ACTION=eks-destroy` with `DEPLOY_TARGET=kubernetes` and `CONFIRM_EKS_DESTROY=true` removes the workload, PostgreSQL EBS volume, and EKS cluster | Tear down EKS resources deliberately; PostgreSQL data is permanently deleted, while the Terraform state bucket is preserved |
 | No pipeline metrics | `post { always { ... } }` publishes duration, success, deployment count, and failure streak to CloudWatch | Observe CI/CD health |
 
 Pipeline changes are intended to be made on a branch and merged by PR. Do not edit the Jenkins job in the UI or use Replay.
@@ -62,7 +63,7 @@ For EKS deployments, set the Jenkins global environment variable `TF_VAR_subnet_
 
 The EKS API endpoint is public and currently allows `0.0.0.0/0` as requested; restrict it with `TF_VAR_endpoint_public_access_cidrs` (a JSON list of trusted CIDRs, ideally the Jenkins agent's fixed egress CIDR) before using this beyond a lab. IAM authentication is still required.
 
-The agent needs Docker, Terraform 1.10+, AWS CLI, kubectl, and AWS credentials. The AWS credential needs access to the Terraform S3 state files, CloudWatch metric publishing/logs, SSM `GetParameter`, and permission to manage EKS, VPC/subnet metadata, IAM roles/policies, KMS keys, EKS add-ons, and the required `iam:PassRole` operations. The EKS cluster grants the Terraform caller administrator access through an EKS access entry. The Jenkins AWS credential must be available to PR builds too because the `post` block publishes metrics for every result.
+The agent needs Docker, Terraform 1.10+, AWS CLI, kubectl, and AWS credentials. The AWS credential needs access to the Terraform S3 state files, CloudWatch metric publishing/logs, SSM `GetParameter`, EC2 `DescribeVolumes`, and permission to manage EKS, VPC/subnet metadata, IAM roles/policies, KMS keys, EKS add-ons, and the required `iam:PassRole` operations. The EBS CSI role also needs permission to delete the database volume during teardown. The EKS cluster grants the Terraform caller administrator access through an EKS access entry. The Jenkins AWS credential must be available to PR builds too because the `post` block publishes metrics for every result.
 
 ## Mission 2: Kubernetes kitchen
 
@@ -97,6 +98,8 @@ Before deploying, store the Telegram bot token as an SSM `SecureString` named `/
 Terraform's `sensitive` marking prevents accidental CLI display, but Kubernetes Secrets and provider values are still present in Terraform state. Protect the S3 bucket, encrypt it, restrict access, and do not publish state files.
 
 The pipeline with `DEPLOY_TARGET=kubernetes` applies `terraform/cluster` and `terraform/kubernetes` with the short Git SHA as `image_tag`, generates an EKS kubeconfig from the Jenkins AWS credential, then waits for backend and frontend rollouts. On a rollout error it runs `kubectl rollout undo` for both deployments and fails the build. To stop the Compose stack on the EC2 host, run the main-branch job with `DEPLOY_TARGET=docker-compose` and `DEPLOY_ACTION=docker-compose-down`. This runs `docker compose down` without `-v`, so the named PostgreSQL data volume is preserved; the previously deployed Compose directory and `.env` file must still exist on the host.
+
+To destroy EKS, run the main-branch job with `DEPLOY_TARGET=kubernetes`, `DEPLOY_ACTION=eks-destroy`, and `CONFIRM_EKS_DESTROY=true`. This destructive action skips Test/Build/Push, deletes the Kubernetes workload and database PVC, changes its retained PV reclaim policy so the EBS volume is deleted, waits for that volume deletion, then destroys the Kubernetes and EKS Terraform roots. It requires the existing AWS credentials, Terraform state bucket, database-password and Telegram-chat-ID credentials, and `TF_VAR_subnet_ids`. If cleanup fails, the pipeline stops before destroying the EKS cluster. The Terraform state bucket is not deleted. PostgreSQL data cannot be recovered; take a backup first if it may be needed.
 
 Check metrics and access the app:
 
@@ -202,14 +205,14 @@ CI/CD monitoring practices configured in this repository (verify runtime behavio
 
 ### Cleanup checklist
 
-- [ ] Destroy `terraform/kubernetes` first, then `terraform/cluster` (EKS).
-- [ ] The EBS StorageClass uses a `Retain` reclaim policy; after confirming backups, delete the retained PostgreSQL PVC/PV and EBS volume if they remain.
+- [ ] To tear down through Jenkins, use `DEPLOY_TARGET=kubernetes`, `DEPLOY_ACTION=eks-destroy`, and `CONFIRM_EKS_DESTROY=true` on `main`. This permanently deletes the PostgreSQL PVC/PV and EBS volume before destroying EKS; take any required backups first.
+- [ ] If destroying manually, destroy `terraform/kubernetes` first, then remove any retained PostgreSQL PVC/PV and EBS volume, and finally destroy `terraform/cluster`.
 - [ ] The previous kind state key `module14/fuchka-express-cloudnative/kind.tfstate` is separate and is not changed by the EKS migration; clean it up with the previous kind configuration if a local kind cluster still exists.
 - [ ] Destroy `terraform/observability`; verify its EC2 instance, Lambda, alarms, dashboard, metric filter, log group, SNS subscriptions/topic, and Route 53 health check are removed.
 - [ ] Set `enable_devops_guru=false`, apply, and verify tag-scoped coverage is disabled.
 - [ ] Delete the SSM Telegram SecureString when no longer needed.
 - [ ] Confirm the SNS email subscription and Telegram notifications no longer deliver.
-- [ ] Keep the shared Terraform state bucket only if other workspaces use it; otherwise remove it only after saving any required state evidence.
+- [ ] The Jenkins EKS teardown preserves the shared Terraform state bucket. Keep it if other workspaces use it; otherwise remove it manually only after saving any required state evidence.
 - [ ] Add Terraform destroy output and resource-console screenshots to `evidence/`.
 
 The EKS control plane, three `t3.small` workers, EBS volumes, EC2 instance, Lambda, alarms, DevOps Guru collection, and optional Route 53 health check can incur charges. Do not leave them running after the exercise.
