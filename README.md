@@ -25,7 +25,7 @@ flowchart LR
   EC2 -. Owner-scoped tag .-> Guru[DevOps Guru]
 ```
 
-The app and core Kubernetes objects live in `app/` and `terraform/kubernetes/`. `terraform/cluster/` provisions a Kubernetes 1.37 EKS control plane and three `t3.small` managed worker nodes in the configured existing VPC. The small nodes may be resource-constrained for the full monitoring and application stack; increase `node_instance_type` if pods remain pending. `terraform/observability/` builds the EC2 CloudWatch Agent host, alarms, dashboard, and SNS email notifications.
+The app and core Kubernetes objects live in `app/` and `terraform/kubernetes/`. `terraform/cluster/` creates a dedicated `10.20.0.0/16` VPC with two public `/24` subnets in separate Availability Zones, an Internet Gateway, and public routes, then provisions a Kubernetes 1.37 EKS control plane and three `t3.small` managed worker nodes in those subnets. No NAT gateways are created. Change `vpc_cidr` if this range overlaps a network connected to your AWS account. The small nodes may be resource-constrained for the full monitoring and application stack; increase `node_instance_type` if pods remain pending. `terraform/observability/` builds the EC2 CloudWatch Agent host, alarms, dashboard, and SNS email notifications.
 
 ## Mission 1: Pipeline makeover
 
@@ -58,13 +58,13 @@ Configure these credentials (the IDs are referenced by the pipeline):
 
 For the Compose target, define Jenkins global environment values `SHOP_HOST` (the Terraform EC2 `public_dns` output) and `SHOP_USER` (`ec2-user`). Set the EC2 `admin_cidr` Terraform variable to the Jenkins agent's fixed egress CIDR if using SSH; SSH ingress is disabled by default.
 
-For EKS deployments, set the Jenkins global environment variable `TF_VAR_subnet_ids` to a JSON list of at least two public subnet IDs in different Availability Zones, for example `["subnet-0123456789abcdef0","subnet-0abcdef0123456789"]`. The cluster root defaults to VPC `vpc-0f812eeeae90de7e2`; override it with `TF_VAR_vpc_id` if needed. The public subnets must route to an Internet Gateway and auto-assign public IPv4 addresses so the worker nodes can join the cluster and pull images.
+EKS network resources are created by Terraform in the cluster root. Remove any old Jenkins `TF_VAR_subnet_ids` or `TF_VAR_vpc_id` settings; neither is needed now. The two public subnets use the first two available Availability Zones in `AWS_REGION`, have public IPv4 auto-assignment enabled, and route through the created Internet Gateway. The Terraform outputs include the new VPC ID, subnet IDs, and Availability Zones. If an EKS cluster was already created in the former VPC, moving it requires replacing the cluster; back up any data and plan the migration before applying.
 
 The EKS API endpoint is public and currently allows `0.0.0.0/0` as requested; restrict it with `TF_VAR_endpoint_public_access_cidrs` (a JSON list of trusted CIDRs, ideally the Jenkins agent's fixed egress CIDR) before using this beyond a lab. IAM authentication is still required.
 
 Verify `muntaseri@gmail.com` as an SES email identity in `us-east-1`, and create SES SMTP credentials in that region. These SMTP credentials are separate from AWS access keys; store their username and password in Jenkins Secret Text credentials with IDs `ses-smtp-username` and `ses-smtp-password`. The default SMTP endpoint is `email-smtp.us-east-1.amazonaws.com:587`; set `TF_VAR_smtp_smarthost` if using another SES region. If SES is still in its sandbox, verify the recipient address or request production access.
 
-The agent needs Docker, Terraform 1.10+, AWS CLI, kubectl, and AWS credentials. The AWS credential needs access to the Terraform S3 state files, CloudWatch metric publishing/logs, EC2 `DescribeVolumes`, and permission to manage EKS, VPC/subnet metadata, IAM roles/policies, KMS keys, EKS add-ons, and the required `iam:PassRole` operations. The EBS CSI role also needs permission to delete the database volume during teardown. The EKS cluster grants the Terraform caller administrator access through an EKS access entry. The Jenkins AWS credential must be available to PR builds too because the `post` block publishes metrics for every result.
+The agent needs Docker, Terraform 1.10+, AWS CLI, kubectl, and AWS credentials. The AWS credential needs access to the Terraform S3 state files, CloudWatch metric publishing/logs, EC2 `DescribeVolumes`, and permission to create/manage VPCs, subnets, Internet Gateways, route tables, EKS, IAM roles/policies, KMS keys, EKS add-ons, and the required `iam:PassRole` operations. The EBS CSI role also needs permission to delete the database volume during teardown. The EKS cluster grants the Terraform caller administrator access through an EKS access entry. The Jenkins AWS credential must be available to PR builds too because the `post` block publishes metrics for every result.
 
 ## Mission 2: Kubernetes kitchen
 
@@ -75,7 +75,6 @@ Create an encrypted, versioned S3 state bucket with public access blocked before
 ```sh
 export TF_STATE_BUCKET='your-terraform-state-bucket'
 export AWS_REGION='us-east-1'
-export TF_VAR_subnet_ids='["subnet-0123456789abcdef0","subnet-0abcdef0123456789"]'
 
 terraform -chdir=terraform/cluster init \
   -backend-config="bucket=$TF_STATE_BUCKET" \
@@ -84,6 +83,8 @@ terraform -chdir=terraform/cluster apply -var="aws_region=$AWS_REGION"
 aws eks update-kubeconfig \
   --region "$AWS_REGION" \
   --name "$(terraform -chdir=terraform/cluster output -raw cluster_name)"
+terraform -chdir=terraform/cluster output vpc_id
+terraform -chdir=terraform/cluster output public_subnet_ids
 ```
 
 Supply the database password and SES SMTP credentials through Jenkins Credentials (or secure environment variables locally); never commit them. Set `TF_VAR_notification_email` or `TF_VAR_smtp_from` only if you want to use an address other than `muntaseri@gmail.com`. Jenkins generates a temporary kubeconfig with `aws eks update-kubeconfig` using its AWS credential; no kubeconfig file credential is required. The Kubernetes root configures Alertmanager to send firing and resolved notifications through SES email and creates:
@@ -100,7 +101,7 @@ Terraform's `sensitive` marking prevents accidental CLI display, but Kubernetes 
 
 The deployment pipeline with `DEPLOY_TARGET=kubernetes` applies `terraform/cluster` and `terraform/kubernetes` with the short Git SHA as `image_tag`, generates an EKS kubeconfig from the Jenkins AWS credential, then waits for backend and frontend rollouts. On a rollout error it runs `kubectl rollout undo` for both deployments and fails the build.
 
-Use the separate cleanup job's **Build with Parameters** action to remove a stack. Select `REMOVE_TARGET=docker-compose` to run `docker compose down` on the EC2 host without `-v`; the named PostgreSQL data volume is preserved, and the deployed directory and `.env` must still exist. Select `REMOVE_TARGET=kubernetes` with `CONFIRM_EKS_DESTROY=true` to remove the Kubernetes workload and database PVC, change its retained PV reclaim policy so the EBS volume is deleted, wait for that deletion, then destroy the Kubernetes and EKS Terraform roots. It requires the AWS, Terraform state bucket, database-password, and SES SMTP credentials plus `TF_VAR_subnet_ids`. If cleanup fails, the pipeline stops before destroying EKS. The Terraform state bucket is preserved. PostgreSQL data cannot be recovered; take a backup first. The cleanup job defaults to the disabled `REMOVE_TARGET=none`; choosing none now fails validation with instructions instead of silently skipping the cleanup stage. Run the job from `main`.
+Use the separate cleanup job's **Build with Parameters** action to remove a stack. Select `REMOVE_TARGET=docker-compose` to run `docker compose down` on the EC2 host without `-v`; the named PostgreSQL data volume is preserved, and the deployed directory and `.env` must still exist. Select `REMOVE_TARGET=kubernetes` with `CONFIRM_EKS_DESTROY=true` to remove the Kubernetes workload and database PVC, change its retained PV reclaim policy so the EBS volume is deleted, wait for that deletion, then destroy the Kubernetes and EKS Terraform roots. It requires the AWS, Terraform state bucket, database-password, and SES SMTP credentials. If cleanup fails, the pipeline stops before destroying EKS. The Terraform state bucket is preserved. PostgreSQL data cannot be recovered; take a backup first. The cleanup job defaults to the disabled `REMOVE_TARGET=none`; choosing none now fails validation with instructions instead of silently skipping the cleanup stage. Run the job from `main`.
 
 Check metrics and access the app:
 

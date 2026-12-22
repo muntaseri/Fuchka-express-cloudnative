@@ -1,11 +1,74 @@
+data "aws_availability_zones" "available" {
+  state = "available"
+}
+
+resource "aws_vpc" "eks" {
+  cidr_block           = var.vpc_cidr
+  enable_dns_support   = true
+  enable_dns_hostnames = true
+
+  tags = {
+    Name        = "${var.cluster_name}-vpc"
+    Owner       = "muntaseri"
+    Project     = "Fuchka Express Cloud Native"
+    Environment = "lab"
+  }
+}
+
+resource "aws_internet_gateway" "eks" {
+  vpc_id = aws_vpc.eks.id
+
+  tags = {
+    Name  = "${var.cluster_name}-igw"
+    Owner = "muntaseri"
+  }
+}
+
+resource "aws_subnet" "public" {
+  count = 2
+
+  vpc_id                  = aws_vpc.eks.id
+  cidr_block              = cidrsubnet(aws_vpc.eks.cidr_block, 8, count.index)
+  availability_zone       = data.aws_availability_zones.available.names[count.index]
+  map_public_ip_on_launch = true
+
+  tags = {
+    Name                                        = "${var.cluster_name}-public-${data.aws_availability_zones.available.names[count.index]}"
+    Owner                                       = "muntaseri"
+    "kubernetes.io/cluster/${var.cluster_name}" = "owned"
+    "kubernetes.io/role/elb"                    = "1"
+  }
+}
+
+resource "aws_route_table" "public" {
+  vpc_id = aws_vpc.eks.id
+
+  route {
+    cidr_block = "0.0.0.0/0"
+    gateway_id = aws_internet_gateway.eks.id
+  }
+
+  tags = {
+    Name  = "${var.cluster_name}-public"
+    Owner = "muntaseri"
+  }
+}
+
+resource "aws_route_table_association" "public" {
+  count = 2
+
+  subnet_id      = aws_subnet.public[count.index].id
+  route_table_id = aws_route_table.public.id
+}
+
 module "eks" {
   source  = "terraform-aws-modules/eks/aws"
   version = "~> 21.31.0"
 
   name               = var.cluster_name
   kubernetes_version = var.kubernetes_version
-  vpc_id             = var.vpc_id
-  subnet_ids         = var.subnet_ids
+  vpc_id             = aws_vpc.eks.id
+  subnet_ids         = aws_subnet.public[*].id
 
   endpoint_private_access      = true
   endpoint_public_access       = true
@@ -46,6 +109,8 @@ module "eks" {
     Project     = "Fuchka Express Cloud Native"
     Environment = "lab"
   }
+
+  depends_on = [aws_route_table_association.public]
 }
 
 data "aws_iam_policy_document" "ebs_csi_assume_role" {
