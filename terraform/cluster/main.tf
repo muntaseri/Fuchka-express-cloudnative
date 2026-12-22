@@ -35,9 +35,9 @@ module "eks" {
       name           = "${var.cluster_name}-nodes"
       ami_type       = "AL2023_x86_64_STANDARD"
       instance_types = [var.node_instance_type]
-      min_size       = 2
-      max_size       = 2
-      desired_size   = 2
+      min_size       = 3
+      max_size       = 3
+      desired_size   = 3
     }
   }
 
