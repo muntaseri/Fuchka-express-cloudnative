@@ -68,7 +68,9 @@ module "eks" {
   name               = var.cluster_name
   kubernetes_version = var.kubernetes_version
   vpc_id             = aws_vpc.eks.id
-  subnet_ids         = aws_subnet.public[*].id
+  subnet_ids = [
+    for association in aws_route_table_association.public : association.subnet_id
+  ]
 
   endpoint_private_access      = true
   endpoint_public_access       = true
@@ -109,8 +111,6 @@ module "eks" {
     Project     = "Fuchka Express Cloud Native"
     Environment = "lab"
   }
-
-  depends_on = [aws_route_table_association.public]
 }
 
 data "aws_iam_policy_document" "ebs_csi_assume_role" {
