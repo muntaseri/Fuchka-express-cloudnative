@@ -2,7 +2,7 @@ pipeline {
   agent { label 'linux' }
   triggers { githubPush() }
   options {
-    timeout(time: 30, unit: 'MINUTES')
+    timeout(time: 60, unit: 'MINUTES')
     timestamps()
     buildDiscarder(logRotator(numToKeepStr: '10'))
     disableConcurrentBuilds()
@@ -89,39 +89,53 @@ pipeline {
               '''
             }
           } else if (params.DEPLOY_TARGET == 'kubernetes') {
-            withCredentials([
-              string(credentialsId: 'db-password', variable: 'TF_VAR_db_password'),
-              string(credentialsId: 'telegram-chat-id', variable: 'TF_VAR_telegram_chat_id'),
-              string(credentialsId: 'terraform-state-bucket', variable: 'TF_STATE_BUCKET'),
-              file(credentialsId: 'kubeconfig', variable: 'KUBECONFIG')
-            ]) {
-              withCredentials([[$class: 'AmazonWebServicesCredentialsBinding', credentialsId: 'aws-credentials']]) {
-                sh '''
-                  set +x
-                  test "${#TF_VAR_db_password}" -ge 32
-                  case "$TF_VAR_db_password" in (*[!a-zA-Z0-9_-]*|'') echo 'Use a 32+ character URL-safe database password in Jenkins Credentials.' >&2; exit 2 ;; esac
-                  test -n "$TF_STATE_BUCKET"
-                  export TF_VAR_kubeconfig_path="$KUBECONFIG"
-                  terraform -chdir=terraform/cluster init \
-                    -backend-config="bucket=$TF_STATE_BUCKET" \
-                    -backend-config="region=$AWS_REGION"
-                  terraform -chdir=terraform/cluster apply -auto-approve \
-                    -var="kubeconfig_path=$KUBECONFIG"
-                  terraform -chdir=terraform/kubernetes init \
-                    -backend-config="bucket=$TF_STATE_BUCKET" \
-                    -backend-config="region=$AWS_REGION"
-                  terraform -chdir=terraform/kubernetes apply -auto-approve \
-                    -var="image_tag=$IMAGE_TAG" \
-                    -var="namespace=$KUBE_NAMESPACE"
-                '''
-                int rolloutStatus = sh(returnStatus: true, script: '''
-                  kubectl rollout status deployment/backend -n "$KUBE_NAMESPACE" --timeout=180s &&
-                  kubectl rollout status deployment/frontend -n "$KUBE_NAMESPACE" --timeout=180s
-                ''')
-                if (rolloutStatus != 0) {
-                  sh 'kubectl rollout undo deployment/backend -n "$KUBE_NAMESPACE"'
-                  sh 'kubectl rollout undo deployment/frontend -n "$KUBE_NAMESPACE"'
-                  error('Kubernetes rollout failed; previous deployments were restored.')
+            withEnv(["KUBECONFIG=${env.WORKSPACE}/.kube/fuchka-eks.config"]) {
+              withCredentials([
+                string(credentialsId: 'db-password', variable: 'TF_VAR_db_password'),
+                string(credentialsId: 'telegram-chat-id', variable: 'TF_VAR_telegram_chat_id'),
+                string(credentialsId: 'terraform-state-bucket', variable: 'TF_STATE_BUCKET')
+              ]) {
+                withCredentials([[$class: 'AmazonWebServicesCredentialsBinding', credentialsId: 'aws-credentials']]) {
+                  try {
+                    sh '''
+                      set +x
+                      test "${#TF_VAR_db_password}" -ge 32
+                      case "$TF_VAR_db_password" in (*[!a-zA-Z0-9_-]*|'') echo 'Use a 32+ character URL-safe database password in Jenkins Credentials.' >&2; exit 2 ;; esac
+                      test -n "$TF_STATE_BUCKET"
+                      test -n "$TF_VAR_subnet_ids" || { echo 'Set TF_VAR_subnet_ids to a JSON list of at least two public subnet IDs.' >&2; exit 2; }
+                      umask 077
+                      mkdir -p "$(dirname "$KUBECONFIG")"
+                      terraform -chdir=terraform/cluster init \
+                        -backend-config="bucket=$TF_STATE_BUCKET" \
+                        -backend-config="region=$AWS_REGION"
+                      terraform -chdir=terraform/cluster apply -auto-approve \
+                        -var="aws_region=$AWS_REGION"
+                      EKS_CLUSTER_NAME="$(terraform -chdir=terraform/cluster output -raw cluster_name)"
+                      aws eks update-kubeconfig \
+                        --region "$AWS_REGION" \
+                        --name "$EKS_CLUSTER_NAME" \
+                        --kubeconfig "$KUBECONFIG"
+                      terraform -chdir=terraform/kubernetes init \
+                        -backend-config="bucket=$TF_STATE_BUCKET" \
+                        -backend-config="region=$AWS_REGION"
+                      terraform -chdir=terraform/kubernetes apply -auto-approve \
+                        -var="aws_region=$AWS_REGION" \
+                        -var="kubeconfig_path=$KUBECONFIG" \
+                        -var="image_tag=$IMAGE_TAG" \
+                        -var="namespace=$KUBE_NAMESPACE"
+                    '''
+                    int rolloutStatus = sh(returnStatus: true, script: '''
+                      kubectl rollout status deployment/backend -n "$KUBE_NAMESPACE" --timeout=180s &&
+                      kubectl rollout status deployment/frontend -n "$KUBE_NAMESPACE" --timeout=180s
+                    ''')
+                    if (rolloutStatus != 0) {
+                      sh 'kubectl rollout undo deployment/backend -n "$KUBE_NAMESPACE"'
+                      sh 'kubectl rollout undo deployment/frontend -n "$KUBE_NAMESPACE"'
+                      error('EKS rollout failed; previous deployments were restored.')
+                    }
+                  } finally {
+                    sh 'rm -f "$KUBECONFIG"'
+                  }
                 }
               }
             }

@@ -1,14 +1,14 @@
 output "cluster_name" {
-  description = "Created kind cluster."
-  value       = kind_cluster.local.name
+  description = "Name of the managed EKS cluster."
+  value       = module.eks.cluster_name
 }
 
-output "kubeconfig_path" {
-  description = "Kubeconfig path to pass to the Kubernetes Terraform root."
-  value       = kind_cluster.local.kubeconfig_path
+output "cluster_endpoint" {
+  description = "EKS Kubernetes API endpoint."
+  value       = module.eks.cluster_endpoint
 }
 
-output "context_name" {
-  description = "kubectl context for the local kind cluster."
-  value       = kind_cluster.local.context_name
+output "node_group_name" {
+  description = "Name of the EKS managed node group."
+  value       = module.eks.eks_managed_node_groups["main"].node_group_name
 }

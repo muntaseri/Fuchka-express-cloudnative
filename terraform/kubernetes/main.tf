@@ -34,6 +34,22 @@ resource "kubernetes_secret_v1" "database" {
   }
 }
 
+resource "kubernetes_storage_class_v1" "ebs" {
+  metadata {
+    name = var.storage_class
+  }
+
+  storage_provisioner    = "ebs.csi.aws.com"
+  reclaim_policy         = "Retain"
+  volume_binding_mode    = "WaitForFirstConsumer"
+  allow_volume_expansion = true
+
+  parameters = {
+    type      = "gp3"
+    encrypted = "true"
+  }
+}
+
 resource "kubernetes_service_v1" "database" {
   metadata {
     name      = "database"
@@ -54,6 +70,8 @@ resource "kubernetes_service_v1" "database" {
 }
 
 resource "kubernetes_stateful_set_v1" "database" {
+  depends_on = [kubernetes_storage_class_v1.ebs]
+
   metadata {
     name      = "database"
     namespace = kubernetes_namespace_v1.app.metadata[0].name
