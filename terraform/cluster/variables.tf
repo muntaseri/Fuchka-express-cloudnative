@@ -35,7 +35,7 @@ variable "subnet_ids" {
 variable "node_instance_type" {
   description = "EC2 instance type for each EKS managed worker node."
   type        = string
-  default     = "t3.medium"
+  default     = "t3.small"
 }
 
 variable "endpoint_public_access_cidrs" {

@@ -26,7 +26,7 @@ flowchart LR
   EC2 -. Owner-scoped tag .-> Guru[DevOps Guru]
 ```
 
-The app and core Kubernetes objects live in `app/` and `terraform/kubernetes/`. `terraform/cluster/` provisions a Kubernetes 1.37 EKS control plane and two `t3.medium` managed worker nodes in the configured existing VPC. `terraform/observability/` builds the EC2 CloudWatch Agent host, alarms, dashboard, SNS topic, and Telegram notifier.
+The app and core Kubernetes objects live in `app/` and `terraform/kubernetes/`. `terraform/cluster/` provisions a Kubernetes 1.37 EKS control plane and two `t3.small` managed worker nodes in the configured existing VPC. The small nodes may be resource-constrained for the full monitoring and application stack; increase `node_instance_type` if pods remain pending. `terraform/observability/` builds the EC2 CloudWatch Agent host, alarms, dashboard, SNS topic, and Telegram notifier.
 
 ## Mission 1: Pipeline makeover
 
@@ -212,4 +212,4 @@ CI/CD monitoring practices configured in this repository (verify runtime behavio
 - [ ] Keep the shared Terraform state bucket only if other workspaces use it; otherwise remove it only after saving any required state evidence.
 - [ ] Add Terraform destroy output and resource-console screenshots to `evidence/`.
 
-The EKS control plane, two `t3.medium` workers, EBS volumes, EC2 instance, Lambda, alarms, DevOps Guru collection, and optional Route 53 health check can incur charges. Do not leave them running after the exercise.
+The EKS control plane, two `t3.small` workers, EBS volumes, EC2 instance, Lambda, alarms, DevOps Guru collection, and optional Route 53 health check can incur charges. Do not leave them running after the exercise.
