@@ -166,7 +166,7 @@ resource "aws_cloudwatch_metric_alarm" "errors" {
 }
 
 resource "aws_cloudwatch_composite_alarm" "shop_on_fire" {
-  alarm_name        = "Shop on Fire 🔥"
+  alarm_name        = "Fuchka-${var.owner}-Shop-On-Fire"
   alarm_description = "Fires only when both CPU and backend errors are in ALARM."
   alarm_rule        = "ALARM(\"${aws_cloudwatch_metric_alarm.cpu.alarm_name}\") AND ALARM(\"${aws_cloudwatch_metric_alarm.errors.alarm_name}\")"
   alarm_actions     = [aws_sns_topic.alarms.arn]
@@ -188,7 +188,7 @@ resource "aws_cloudwatch_metric_alarm" "cpu_anomaly" {
     id          = "band"
     expression  = "ANOMALY_DETECTION_BAND(cpu, 2)"
     label       = "CPU anomaly band"
-    return_data = false
+    return_data = true
   }
 
   metric_query {
@@ -263,74 +263,76 @@ resource "aws_cloudwatch_metric_alarm" "health_check" {
 
 resource "aws_cloudwatch_dashboard" "ops" {
   dashboard_name = "Fuchka-Ops-${var.owner}"
-  dashboard_body = jsonencode([
-    {
-      type   = "metric"
-      x      = 0
-      y      = 0
-      width  = 12
-      height = 6
-      properties = {
-        title  = "EC2 CPU"
-        region = var.aws_region
-        metrics = [
-          ["AWS/EC2", "CPUUtilization", "InstanceId", aws_instance.watchman.id]
-        ]
-        period = 60
-        stat   = "Average"
+  dashboard_body = jsonencode({
+    widgets = [
+      {
+        type   = "metric"
+        x      = 0
+        y      = 0
+        width  = 12
+        height = 6
+        properties = {
+          title  = "EC2 CPU"
+          region = var.aws_region
+          metrics = [
+            ["AWS/EC2", "CPUUtilization", "InstanceId", aws_instance.watchman.id]
+          ]
+          period = 60
+          stat   = "Average"
+        }
+      },
+      {
+        type   = "metric"
+        x      = 12
+        y      = 0
+        width  = 12
+        height = 6
+        properties = {
+          title  = "Memory and disk used (%)"
+          region = var.aws_region
+          metrics = [
+            ["CWAgent", "mem_used_percent", "InstanceId", aws_instance.watchman.id],
+            [".", "disk_used_percent", ".", "."]
+          ]
+          period = 60
+          stat   = "Average"
+        }
+      },
+      {
+        type   = "metric"
+        x      = 0
+        y      = 6
+        width  = 12
+        height = 6
+        properties = {
+          title  = "Fuchka errors"
+          region = var.aws_region
+          metrics = [
+            ["Fuchka/${var.owner}", "FuchkaErrors"]
+          ]
+          period = 60
+          stat   = "Sum"
+        }
+      },
+      {
+        type   = "log"
+        x      = 12
+        y      = 6
+        width  = 12
+        height = 6
+        properties = {
+          title         = "Last 20 backend errors"
+          region        = var.aws_region
+          view          = "table"
+          logGroupNames = [aws_cloudwatch_log_group.backend.name]
+          query         = "fields @timestamp, @message | filter @message like /ERROR/ | sort @timestamp desc | limit 20"
+          queryLanguage = "CWLI"
+          stacked       = false
+          period        = 60
+        }
       }
-    },
-    {
-      type   = "metric"
-      x      = 12
-      y      = 0
-      width  = 12
-      height = 6
-      properties = {
-        title  = "Memory and disk used (%)"
-        region = var.aws_region
-        metrics = [
-          ["CWAgent", "mem_used_percent", "InstanceId", aws_instance.watchman.id],
-          [".", "disk_used_percent", ".", "."]
-        ]
-        period = 60
-        stat   = "Average"
-      }
-    },
-    {
-      type   = "metric"
-      x      = 0
-      y      = 6
-      width  = 12
-      height = 6
-      properties = {
-        title  = "Fuchka errors"
-        region = var.aws_region
-        metrics = [
-          ["Fuchka/${var.owner}", "FuchkaErrors"]
-        ]
-        period = 60
-        stat   = "Sum"
-      }
-    },
-    {
-      type   = "log"
-      x      = 12
-      y      = 6
-      width  = 12
-      height = 6
-      properties = {
-        title         = "Last 20 backend errors"
-        region        = var.aws_region
-        view          = "table"
-        logGroupNames = [aws_cloudwatch_log_group.backend.name]
-        query         = "fields @timestamp, @message | filter @message like /ERROR/ | sort @timestamp desc | limit 20"
-        queryLanguage = "CWLI"
-        stacked       = false
-        period        = 60
-      }
-    }
-  ])
+    ]
+  })
 }
 
 resource "aws_devopsguru_resource_collection" "owner_scope" {

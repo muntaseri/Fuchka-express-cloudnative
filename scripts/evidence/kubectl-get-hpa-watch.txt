@@ -1,0 +1,23 @@
+NAME      REFERENCE            TARGETS       MINPODS   MAXPODS   REPLICAS   AGE
+backend   Deployment/backend   cpu: 1%/70%   2         5         2          107m
+backend   Deployment/backend   cpu: 89%/70%   2         5         2          107m
+backend   Deployment/backend   cpu: 154%/70%   2         5         3          107m
+backend   Deployment/backend   cpu: 123%/70%   2         5         5          107m
+backend   Deployment/backend   cpu: 90%/70%    2         5         5          108m
+backend   Deployment/backend   cpu: 73%/70%    2         5         5          108m
+backend   Deployment/backend   cpu: 67%/70%    2         5         5          108m
+backend   Deployment/backend   cpu: 62%/70%    2         5         5          108m
+backend   Deployment/backend   cpu: 63%/70%    2         5         5          109m
+backend   Deployment/backend   cpu: 67%/70%    2         5         5          109m
+backend   Deployment/backend   cpu: 61%/70%    2         5         5          109m
+backend   Deployment/backend   cpu: 54%/70%    2         5         5          109m
+backend   Deployment/backend   cpu: 56%/70%    2         5         5          110m
+backend   Deployment/backend   cpu: 53%/70%    2         5         5          110m
+backend   Deployment/backend   cpu: 54%/70%    2         5         5          110m
+backend   Deployment/backend   cpu: 51%/70%    2         5         5          110m
+backend   Deployment/backend   cpu: 52%/70%    2         5         5          111m
+backend   Deployment/backend   cpu: 51%/70%    2         5         5          111m
+backend   Deployment/backend   cpu: 50%/70%    2         5         5          111m
+backend   Deployment/backend   cpu: 51%/70%    2         5         5          112m
+backend   Deployment/backend   cpu: 31%/70%    2         5         5          112m
+backend   Deployment/backend   cpu: 1%/70%     2         5         5          112m

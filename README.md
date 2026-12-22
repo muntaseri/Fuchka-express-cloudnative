@@ -114,13 +114,13 @@ kubectl port-forward -n fuchka-muntaseri service/frontend 8080:80
 
 Open `http://127.0.0.1:8080`. The page retains Montaser's Tetul Special and shows “served from Kubernetes”.
 
-For the scale test, install `hey`, then run:
+For the scale test, ensure `kubectl` is configured for the EKS cluster, then run:
 
 ```sh
-./scripts/hpa-load-test.sh
+LOAD_DURATION=5m CONCURRENCY=50 ./scripts/hpa-load-test.sh
 ```
 
-The script watches the HPA, port-forwards to the backend, applies a configurable load (`LOAD_DURATION`, `CONCURRENCY`), and writes watch output to `evidence/kubectl-get-hpa-watch.txt`. Allow at least 90 seconds after the load for scale-down. Some application and cluster screenshots are included below; capture the dedicated scale-test output and Grafana panels in `evidence/`.
+The script creates a temporary load-generator Job inside EKS and sends requests to the backend using in-cluster service DNS; the load does not originate from your PC, and no local `hey` install or port-forward is needed. Your PC still runs `kubectl` to start and clean up the Job and capture the HPA watch. The default load lasts **5 minutes** at concurrency 50; adjust `LOAD_DURATION` and `CONCURRENCY` as needed. Allow at least 90 seconds after the load for scale-down. Some application and cluster screenshots are included below; capture the dedicated scale-test output and Grafana panels in `evidence/`.
 
 ### Captured EKS screenshots
 
@@ -141,6 +141,8 @@ The script watches the HPA, port-forwards to the backend, applies a configurable
 
 ![kubectl node, pod, and HPA metrics](screenshots/kubectl-info.jpg)
 
+![In-cluster HPA load-generator Job running](screenshots/hpa-load.jpg)
+
 </details>
 
 ## Mission 3: CloudWatch eyes
@@ -154,6 +156,12 @@ The script watches the HPA, port-forwards to the backend, applies a configurable
 - SNS email subscription for CloudWatch alarm and OK notifications.
 
 Backend error logs are prefixed with `ERROR` so the CloudWatch metric filter and Logs Insights widget can find them.
+
+### Captured CloudWatch dashboard
+
+The dashboard screenshot shows CPU activity; memory, disk, and error widgets had no data at capture time.
+
+![Fuchka CloudWatch operations dashboard](screenshots/cloudwatch-dash.jpg)
 
 SNS email subscriptions require the recipient to confirm the subscription.
 
@@ -176,7 +184,9 @@ Initialize the Observability root with the separate S3 backend key. Its `notific
 
 The `kube-prometheus-stack` Helm release includes Prometheus/Grafana and a PrometheusRule for backend restarts. Grafana's provisioned **Kitchen Floor** dashboard tracks node readiness, CPU/memory by pod, restarts, and backend HPA replicas. Alertmanager sends both firing and resolved notifications to `muntaseri@gmail.com` through SES SMTP.
 
-Terraform also defines CPU (>80% for five one-minute periods), disk (>85%), backend errors (>5 per minute), Route 53 health-check failure (when a hostname is provided), the `Shop on Fire 🔥` composite alarm (CPU **and** errors), and SNS ALARM/OK actions. The main-branch failure alarm uses a Jenkins-published `PipelineFailureStreak` metric so it can signal three consecutive failures rather than three failures in an arbitrary time bucket.
+Terraform also defines CPU (>80% for five one-minute periods), disk (>85%), backend errors (>5 per minute), Route 53 health-check failure (when a hostname is provided), the `Fuchka-<github-username>-Shop-On-Fire` composite alarm (CPU **and** errors), and SNS ALARM/OK actions. The main-branch failure alarm uses a Jenkins-published `PipelineFailureStreak` metric so it can signal three consecutive failures rather than three failures in an arbitrary time bucket.
+
+![Shop-On-Fire composite alarm OK notification](screenshots/on-fire.jpg)
 
 Capture `kubectl top`, `kubectl get hpa -w`, Grafana, CloudWatch alarm transitions, and SNS/Alertmanager email alarm and recovery messages in `evidence/` after running the lab.
 
@@ -185,6 +195,10 @@ Capture `kubectl top`, `kubectl get hpa -w`, Grafana, CloudWatch alarm transitio
 The `Fuchka-...-CPU-Anomaly` alarm uses `ANOMALY_DETECTION_BAND(cpu, 2)`. First generate ordinary application activity for several hours so CloudWatch can learn a baseline, then generate a brief high-concurrency spike with `hey` against the EC2-hosted app. Record the normal interval, spike, grey band, and alarm transition in screenshots.
 
 A fixed CPU threshold is not workload-aware: a threshold high enough to tolerate a predictable rush can miss a smaller but unusual deviation, while a lower static threshold can alert during ordinary busy periods. The anomaly band compares current behavior with the learned pattern instead.
+
+This notification shows the anomaly alarm entering OK because no datapoints were received; it does not demonstrate an anomaly trigger.
+
+![CPU anomaly alarm OK notification](screenshots/cpu-anomaly.jpg)
 
 DevOps Guru is controlled by `enable_devops_guru` (default `false` to avoid unexpected charges). Set it to `true` for the lab and apply; the collection selects only resources tagged `DevOps-Guru-Owner=muntaseri`. The EC2 also has the required `Owner=muntaseri` tag. The AWS API requires the `DevOps-Guru-` prefix on tag-collection keys, so this dedicated tag scopes coverage to the same owner value instead of enabling account-wide analysis. Allow baseline data, run a controlled failure, capture an insight if one appears, then set the variable to `false` and apply to disable the collection. DevOps Guru may show no insight until it has enough baseline data.
 
@@ -236,11 +250,11 @@ CI/CD monitoring practices configured in this repository (verify runtime behavio
 |---|---|
 | `kubectl top nodes` and pods | Captured: [kubectl-info.jpg](./screenshots/kubectl-info.jpg) |
 | App and EKS resources | Captured: [frontend-browser.jpg](./screenshots/frontend-browser.jpg), [frontend.jpg](./screenshots/frontend.jpg), [k8s-status.jpg](./screenshots/k8s-status.jpg), [awa-mail4.jpg](./screenshots/awa-mail4.jpg), [db-statefulstate.jpg](./screenshots/db-statefulstate.jpg), [addons.jpg](./screenshots/addons.jpg) |
-| HPA scale-up/down and `kubectl get hpa -w` | Watch output: [kubectl-get-hpa-watch.txt](./scripts/evidence/kubectl-get-hpa-watch.txt); scale-up/down capture still pending (`evidence/hpa-scale.png`) |
+| HPA scale-up/down and `kubectl get hpa -w` | Watch output: [kubectl-get-hpa-watch.txt](./scripts/evidence/kubectl-get-hpa-watch.txt); load Job: [hpa-load.jpg](./screenshots/hpa-load.jpg); scale-up/down capture still pending (`evidence/hpa-scale.png`) |
 | Kitchen Floor dashboard | Pending: `evidence/kitchen-floor.png` |
-| CloudWatch dashboard and anomaly band/trigger | Pending: `evidence/cloudwatch-ops.png`, `evidence/cloudwatch-anomaly.png` |
+| CloudWatch dashboard and anomaly band/trigger | Dashboard captured: [cloudwatch-dash.jpg](./screenshots/cloudwatch-dash.jpg); anomaly band/trigger still pending (`evidence/cloudwatch-anomaly.png`) |
 | DevOps Guru insight and disabled state | Pending: `evidence/devops-guru.png`, `evidence/devops-guru-disabled.png` |
-| CloudWatch SNS OK email examples | Captured: [error alarm](./screenshots/aws-mail.jpg), [Jenkins alarm](./screenshots/aws-mail2.jpg), [disk alarm](./screenshots/aws-mail3.jpg) |
+| CloudWatch SNS OK email examples | Captured: [error alarm](./screenshots/aws-mail.jpg), [Jenkins alarm](./screenshots/aws-mail2.jpg), [disk alarm](./screenshots/aws-mail3.jpg), [composite alarm](./screenshots/on-fire.jpg), [CPU anomaly alarm](./screenshots/cpu-anomaly.jpg) |
 | SNS and Alertmanager email ALARM/OK transitions | Pending: `evidence/notifications.png`; the captured AWS emails show OK after missing data, not threshold breaches |
 | Cleanup output | Pending: `evidence/terraform-destroy.txt` |
 
