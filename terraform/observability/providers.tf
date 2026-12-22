@@ -32,14 +32,3 @@ data "aws_ami" "amazon_linux" {
     values = ["hvm"]
   }
 }
-
-data "aws_ssm_parameter" "telegram_bot_token" {
-  name            = var.telegram_token_parameter
-  with_decryption = true
-}
-
-data "archive_file" "telegram_lambda" {
-  type        = "zip"
-  source_file = "${path.module}/lambda/telegram.py"
-  output_path = "${path.module}/telegram-lambda.zip"
-}

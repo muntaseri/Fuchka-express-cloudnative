@@ -1,6 +1,6 @@
 # Fuchka Express Goes Cloud-Native
 
-Module 14 lab: Jenkins CI/CD, a Terraform-managed local Kubernetes cluster, CloudWatch, Prometheus/Grafana, SNS/Telegram notifications, and scoped DevOps Guru coverage.
+Module 14 lab: Jenkins CI/CD, a Terraform-managed local Kubernetes cluster, CloudWatch, Prometheus/Grafana, email notifications, and scoped DevOps Guru coverage.
 
 > **Important:** This repository contains deployable configuration and runbooks. No AWS infrastructure, Kubernetes workload, alarm, canary, or DevOps Guru coverage has been applied from this workspace. The evidence and measured DORA values below will be added after running the lab in real environment.
 
@@ -20,13 +20,12 @@ flowchart LR
   CW --> Metrics[CloudWatch metrics / alarms / dashboard]
   Logs --> Alarm[Metric filter + alarms]
   Alarm --> SNS[SNS email]
-  SNS --> Lambda[Telegram Lambda]
   Prom --> Alertmanager[Alertmanager]
-  Alertmanager --> TG[Telegram bot]
+  Alertmanager --> Mail[Email]
   EC2 -. Owner-scoped tag .-> Guru[DevOps Guru]
 ```
 
-The app and core Kubernetes objects live in `app/` and `terraform/kubernetes/`. `terraform/cluster/` provisions a Kubernetes 1.37 EKS control plane and three `t3.small` managed worker nodes in the configured existing VPC. The small nodes may be resource-constrained for the full monitoring and application stack; increase `node_instance_type` if pods remain pending. `terraform/observability/` builds the EC2 CloudWatch Agent host, alarms, dashboard, SNS topic, and Telegram notifier.
+The app and core Kubernetes objects live in `app/` and `terraform/kubernetes/`. `terraform/cluster/` provisions a Kubernetes 1.37 EKS control plane and three `t3.small` managed worker nodes in the configured existing VPC. The small nodes may be resource-constrained for the full monitoring and application stack; increase `node_instance_type` if pods remain pending. `terraform/observability/` builds the EC2 CloudWatch Agent host, alarms, dashboard, and SNS email notifications.
 
 ## Mission 1: Pipeline makeover
 
@@ -53,7 +52,8 @@ Configure these credentials (the IDs are referenced by the pipeline):
 | `db-password` | secret text | Compose deployment or `TF_VAR_db_password` |
 | `aws-credentials` | AWS credentials | CloudWatch metrics and Terraform AWS access |
 | `terraform-state-bucket` | secret text | S3 bucket name for remote state |
-| `telegram-chat-id` | secret text | Alertmanager Telegram receiver |
+| `ses-smtp-username` | secret text | SES SMTP authentication for Kubernetes Alertmanager |
+| `ses-smtp-password` | secret text | SES SMTP authentication for Kubernetes Alertmanager |
 | `shop-ssh-key` | SSH private key | Compose deployment or shutdown on the EC2 host |
 
 For the Compose target, define Jenkins global environment values `SHOP_HOST` (the Terraform EC2 `public_dns` output) and `SHOP_USER` (`ec2-user`). Set the EC2 `admin_cidr` Terraform variable to the Jenkins agent's fixed egress CIDR if using SSH; SSH ingress is disabled by default.
@@ -62,7 +62,9 @@ For EKS deployments, set the Jenkins global environment variable `TF_VAR_subnet_
 
 The EKS API endpoint is public and currently allows `0.0.0.0/0` as requested; restrict it with `TF_VAR_endpoint_public_access_cidrs` (a JSON list of trusted CIDRs, ideally the Jenkins agent's fixed egress CIDR) before using this beyond a lab. IAM authentication is still required.
 
-The agent needs Docker, Terraform 1.10+, AWS CLI, kubectl, and AWS credentials. The AWS credential needs access to the Terraform S3 state files, CloudWatch metric publishing/logs, SSM `GetParameter`, EC2 `DescribeVolumes`, and permission to manage EKS, VPC/subnet metadata, IAM roles/policies, KMS keys, EKS add-ons, and the required `iam:PassRole` operations. The EBS CSI role also needs permission to delete the database volume during teardown. The EKS cluster grants the Terraform caller administrator access through an EKS access entry. The Jenkins AWS credential must be available to PR builds too because the `post` block publishes metrics for every result.
+Verify `muntaseri@gmail.com` as an SES email identity in `us-east-1`, and create SES SMTP credentials in that region. These SMTP credentials are separate from AWS access keys; store their username and password in Jenkins Secret Text credentials with IDs `ses-smtp-username` and `ses-smtp-password`. The default SMTP endpoint is `email-smtp.us-east-1.amazonaws.com:587`; set `TF_VAR_smtp_smarthost` if using another SES region. If SES is still in its sandbox, verify the recipient address or request production access.
+
+The agent needs Docker, Terraform 1.10+, AWS CLI, kubectl, and AWS credentials. The AWS credential needs access to the Terraform S3 state files, CloudWatch metric publishing/logs, EC2 `DescribeVolumes`, and permission to manage EKS, VPC/subnet metadata, IAM roles/policies, KMS keys, EKS add-ons, and the required `iam:PassRole` operations. The EBS CSI role also needs permission to delete the database volume during teardown. The EKS cluster grants the Terraform caller administrator access through an EKS access entry. The Jenkins AWS credential must be available to PR builds too because the `post` block publishes metrics for every result.
 
 ## Mission 2: Kubernetes kitchen
 
@@ -84,7 +86,7 @@ aws eks update-kubeconfig \
   --name "$(terraform -chdir=terraform/cluster output -raw cluster_name)"
 ```
 
-Before deploying, store the Telegram bot token as an SSM `SecureString` named `/fuchka/muntaseri/telegram-bot-token`. Supply the chat ID and database password through Jenkins Credentials (or secure environment variables locally); never commit either value. Jenkins generates a temporary kubeconfig with `aws eks update-kubeconfig` using its AWS credential; no kubeconfig file credential is required. The Kubernetes root reads the bot token from SSM and creates:
+Supply the database password and SES SMTP credentials through Jenkins Credentials (or secure environment variables locally); never commit them. Set `TF_VAR_notification_email` or `TF_VAR_smtp_from` only if you want to use an address other than `muntaseri@gmail.com`. Jenkins generates a temporary kubeconfig with `aws eks update-kubeconfig` using its AWS credential; no kubeconfig file credential is required. The Kubernetes root configures Alertmanager to send firing and resolved notifications through SES email and creates:
 
 - Namespace `fuchka-muntaseri`, app ConfigMap, and a DB Secret.
 - Frontend/backend Deployments and Services; the frontend is NodePort 30080.
@@ -92,13 +94,13 @@ Before deploying, store the Telegram bot token as an SSM `SecureString` named `/
 - Backend liveness/readiness probes at `/health`.
 - CPU/memory requests and limits on all application containers.
 - Backend HPA: CPU 70%, 2–5 replicas.
-- metrics-server, kube-prometheus-stack, the Kitchen Floor dashboard, and a restart PrometheusRule routed to Alertmanager/Telegram.
+- metrics-server, kube-prometheus-stack, the Kitchen Floor dashboard, and a restart PrometheusRule routed to Alertmanager/email.
 
-Terraform's `sensitive` marking prevents accidental CLI display, but Kubernetes Secrets and provider values are still present in Terraform state. Protect the S3 bucket, encrypt it, restrict access, and do not publish state files.
+Terraform's `sensitive` marking prevents accidental CLI display, but Kubernetes Secrets and SES SMTP credentials are still present in Terraform state. Protect the S3 bucket, encrypt it, restrict access, and do not publish state files.
 
 The deployment pipeline with `DEPLOY_TARGET=kubernetes` applies `terraform/cluster` and `terraform/kubernetes` with the short Git SHA as `image_tag`, generates an EKS kubeconfig from the Jenkins AWS credential, then waits for backend and frontend rollouts. On a rollout error it runs `kubectl rollout undo` for both deployments and fails the build.
 
-Use the separate cleanup job's **Build with Parameters** action to remove a stack. `REMOVE_TARGET=docker-compose` runs `docker compose down` on the EC2 host without `-v`; the named PostgreSQL data volume is preserved, and the deployed directory and `.env` must still exist. `REMOVE_TARGET=kubernetes` with `CONFIRM_EKS_DESTROY=true` removes the Kubernetes workload and database PVC, changes its retained PV reclaim policy so the EBS volume is deleted, waits for that deletion, then destroys the Kubernetes and EKS Terraform roots. It requires the AWS, Terraform state bucket, database-password, and Telegram-chat-ID credentials plus `TF_VAR_subnet_ids`. If cleanup fails, the pipeline stops before destroying EKS. The Terraform state bucket is preserved. PostgreSQL data cannot be recovered; take a backup first. The cleanup job defaults to the disabled `REMOVE_TARGET=none`, performs no removal automatically, and is restricted to `main`.
+Use the separate cleanup job's **Build with Parameters** action to remove a stack. `REMOVE_TARGET=docker-compose` runs `docker compose down` on the EC2 host without `-v`; the named PostgreSQL data volume is preserved, and the deployed directory and `.env` must still exist. `REMOVE_TARGET=kubernetes` with `CONFIRM_EKS_DESTROY=true` removes the Kubernetes workload and database PVC, changes its retained PV reclaim policy so the EBS volume is deleted, waits for that deletion, then destroys the Kubernetes and EKS Terraform roots. It requires the AWS, Terraform state bucket, database-password, and SES SMTP credentials plus `TF_VAR_subnet_ids`. If cleanup fails, the pipeline stops before destroying EKS. The Terraform state bucket is preserved. PostgreSQL data cannot be recovered; take a backup first. The cleanup job defaults to the disabled `REMOVE_TARGET=none`, performs no removal automatically, and is restricted to `main`.
 
 Check metrics and access the app:
 
@@ -127,27 +129,19 @@ The script watches the HPA, port-forwards to the backend, applies a configurable
 - CloudWatch Agent installation/configuration from user data for memory %, disk %, swap %, and Docker JSON logs.
 - `/fuchka/muntaseri/backend` with 7-day retention and an `ERROR` metric filter (`FuchkaErrors`).
 - `Fuchka-Ops-muntaseri` with CPU, memory, disk, error-count, and last-20-error Logs Insights widgets.
-- SNS email and Lambda-to-Telegram subscriptions. The Lambda reads its bot token from SSM at invocation time.
+- SNS email subscription for CloudWatch alarm and OK notifications.
 
-SNS email subscriptions require the recipient to confirm the subscription. Set the token in SSM before applying. Example (the token is read from the environment, not source):
+SNS email subscriptions require the recipient to confirm the subscription.
 
-```sh
-aws ssm put-parameter \
-  --name /fuchka/muntaseri/telegram-bot-token \
-  --type SecureString \
-  --value "$TELEGRAM_BOT_TOKEN" \
-  --overwrite
-```
-
-Initialize the Observability root with the separate S3 backend key and provide `notification_email` and `telegram_chat_id` through secure Terraform variables. Set `admin_cidr` only if Compose-over-SSH is needed. The `health_check_fqdn` variable enables a Route 53 HTTPS health check and alarm; it defaults to empty because a real public hostname is required.
+Initialize the Observability root with the separate S3 backend key. Its `notification_email` defaults to `muntaseri@gmail.com`; confirm the SNS subscription email after applying. Set `admin_cidr` only if Compose-over-SSH is needed. The `health_check_fqdn` variable enables a Route 53 HTTPS health check and alarm; it defaults to empty because a real public hostname is required.
 
 ## Missions 4–5: Monitoring and alarm bells
 
-The `kube-prometheus-stack` Helm release includes Prometheus/Grafana and a PrometheusRule for backend restarts. Grafana's provisioned **Kitchen Floor** dashboard tracks node readiness, CPU/memory by pod, restarts, and backend HPA replicas. Alertmanager sends both firing and resolved notifications to Telegram.
+The `kube-prometheus-stack` Helm release includes Prometheus/Grafana and a PrometheusRule for backend restarts. Grafana's provisioned **Kitchen Floor** dashboard tracks node readiness, CPU/memory by pod, restarts, and backend HPA replicas. Alertmanager sends both firing and resolved notifications to `muntaseri@gmail.com` through SES SMTP.
 
 Terraform also defines CPU (>80% for five one-minute periods), disk (>85%), backend errors (>5 per minute), Route 53 health-check failure (when a hostname is provided), the `Shop on Fire 🔥` composite alarm (CPU **and** errors), and SNS ALARM/OK actions. The main-branch failure alarm uses a Jenkins-published `PipelineFailureStreak` metric so it can signal three consecutive failures rather than three failures in an arbitrary time bucket.
 
-Capture `kubectl top`, `kubectl get hpa -w`, Grafana, CloudWatch alarm transitions, and SNS email/Telegram ALARM and OK messages in `evidence/` after running the lab.
+Capture `kubectl top`, `kubectl get hpa -w`, Grafana, CloudWatch alarm transitions, and SNS/Alertmanager email alarm and recovery messages in `evidence/` after running the lab.
 
 ## Mission 6: AI watchman
 
@@ -175,7 +169,7 @@ CI/CD monitoring practices configured in this repository (verify runtime behavio
 1. Immutable short-SHA image tags are used by Terraform deployments (`IMAGE_TAG`).
 2. Tests run on every branch; only `main` pushes images and deploys (`when { branch 'main' }`).
 3. Pipeline execution is time-bounded, timestamped, serialized, and retains the latest ten builds.
-4. Docker, DB, AWS, and Telegram configuration is supplied through Jenkins credentials/SSM rather than committed secrets; Jenkins creates kubeconfig temporarily with AWS CLI.
+4. Docker, database, AWS, and SES SMTP configuration is supplied through Jenkins Credentials rather than committed secrets; Jenkins creates kubeconfig temporarily with AWS CLI.
 5. Pipeline duration, result, deployment count, and failure streak are emitted to CloudWatch with job/branch dimensions.
 6. Backend rollout failures trigger automatic `kubectl rollout undo`.
 7. Terraform state uses encrypted S3 storage, separate keys, and native state locking.
@@ -199,7 +193,7 @@ CI/CD monitoring practices configured in this repository (verify runtime behavio
 | Kitchen Floor dashboard | `evidence/kitchen-floor.png` |
 | CloudWatch dashboard and anomaly band/trigger | `evidence/cloudwatch-ops.png`, `evidence/cloudwatch-anomaly.png` |
 | DevOps Guru insight and disabled state | `evidence/devops-guru.png`, `evidence/devops-guru-disabled.png` |
-| SNS/Telegram ALARM and OK delivery | `evidence/notifications.png` |
+| SNS and Alertmanager email ALARM/OK delivery | `evidence/notifications.png` |
 | Cleanup output | `evidence/terraform-destroy.txt` |
 
 ### Cleanup checklist
@@ -207,11 +201,10 @@ CI/CD monitoring practices configured in this repository (verify runtime behavio
 - [ ] To tear down through Jenkins, run the separate cleanup job on `main` with `REMOVE_TARGET=kubernetes` and `CONFIRM_EKS_DESTROY=true`. This permanently deletes the PostgreSQL PVC/PV and EBS volume before destroying EKS; take any required backups first.
 - [ ] If destroying manually, destroy `terraform/kubernetes` first, then remove any retained PostgreSQL PVC/PV and EBS volume, and finally destroy `terraform/cluster`.
 - [ ] The previous kind state key `module14/fuchka-express-cloudnative/kind.tfstate` is separate and is not changed by the EKS migration; clean it up with the previous kind configuration if a local kind cluster still exists.
-- [ ] Destroy `terraform/observability`; verify its EC2 instance, Lambda, alarms, dashboard, metric filter, log group, SNS subscriptions/topic, and Route 53 health check are removed.
+- [ ] Destroy `terraform/observability`; verify its EC2 instance, alarms, dashboard, metric filter, log group, SNS subscription/topic, and Route 53 health check are removed.
 - [ ] Set `enable_devops_guru=false`, apply, and verify tag-scoped coverage is disabled.
-- [ ] Delete the SSM Telegram SecureString when no longer needed.
-- [ ] Confirm the SNS email subscription and Telegram notifications no longer deliver.
+- [ ] Confirm CloudWatch SNS and Kubernetes Alertmanager email delivery.
 - [ ] The Jenkins EKS teardown preserves the shared Terraform state bucket. Keep it if other workspaces use it; otherwise remove it manually only after saving any required state evidence.
 - [ ] Add Terraform destroy output and resource-console screenshots to `evidence/`.
 
-The EKS control plane, three `t3.small` workers, EBS volumes, EC2 instance, Lambda, alarms, DevOps Guru collection, and optional Route 53 health check can incur charges. Do not leave them running after the exercise.
+The EKS control plane, three `t3.small` workers, EBS volumes, EC2 instance, alarms, DevOps Guru collection, and optional Route 53 health check can incur charges. Do not leave them running after the exercise.
