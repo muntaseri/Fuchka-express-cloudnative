@@ -43,13 +43,15 @@ pipeline {
       steps {
         withCredentials([usernamePassword(credentialsId: 'dockerhub-creds', usernameVariable: 'DOCKER_USER', passwordVariable: 'DOCKER_PASSWORD')]) {
           sh 'set +x; printf \'%s\' "$DOCKER_PASSWORD" | docker login "$REGISTRY" --username "$DOCKER_USER" --password-stdin'
-          try {
-            sh '''
-              docker push "$REGISTRY/$DOCKERHUB_NAMESPACE/$FRONTEND_IMAGE:$IMAGE_TAG"
-              docker push "$REGISTRY/$DOCKERHUB_NAMESPACE/$BACKEND_IMAGE:$IMAGE_TAG"
-            '''
-          } finally {
-            sh 'docker logout "$REGISTRY"'
+          script {
+            try {
+              sh '''
+                docker push "$REGISTRY/$DOCKERHUB_NAMESPACE/$FRONTEND_IMAGE:$IMAGE_TAG"
+                docker push "$REGISTRY/$DOCKERHUB_NAMESPACE/$BACKEND_IMAGE:$IMAGE_TAG"
+              '''
+            } finally {
+              sh 'docker logout "$REGISTRY"'
+            }
           }
         }
       }
