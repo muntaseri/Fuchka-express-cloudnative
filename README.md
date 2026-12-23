@@ -103,6 +103,15 @@ The deployment pipeline with `DEPLOY_TARGET=kubernetes` applies `terraform/clust
 
 Use the separate cleanup job's **Build with Parameters** action to remove a stack. Select `REMOVE_TARGET=docker-compose` to run `docker compose down` on the EC2 host without `-v`; the named PostgreSQL data volume is preserved, and the deployed directory and `.env` must still exist. Select `REMOVE_TARGET=kubernetes` with `CONFIRM_EKS_DESTROY=true` to remove the Kubernetes workload and database PVC, change its retained PV reclaim policy so the EBS volume is deleted, wait for that deletion, then destroy the Kubernetes and EKS Terraform roots. It requires the AWS, Terraform state bucket, database-password, and SES SMTP credentials. If cleanup fails, the pipeline stops before destroying EKS. The Terraform state bucket is preserved. PostgreSQL data cannot be recovered; take a backup first. The cleanup job defaults to the disabled `REMOVE_TARGET=none`; choosing none now fails validation with instructions instead of silently skipping the cleanup stage. Run the job from `main`.
 
+<details>
+<summary>Terraform destroy screenshots</summary>
+
+![EKS Terraform destroy completed with 51 resources destroyed](screenshots/cleanup-1.jpg)
+
+![Observability Terraform destroy confirmation and completion](screenshots/cleanup-2.jpg)
+
+</details>
+
 Check metrics and access the app:
 
 ```sh
@@ -258,7 +267,7 @@ CI/CD monitoring practices configured in this repository (verify runtime behavio
 | DevOps Guru insight and disabled state | Pending: `evidence/devops-guru.png`, `evidence/devops-guru-disabled.png` |
 | CloudWatch SNS OK email examples | Captured: [error alarm](./screenshots/aws-mail.jpg), [Jenkins alarm](./screenshots/aws-mail2.jpg), [disk alarm](./screenshots/aws-mail3.jpg), [composite alarm](./screenshots/on-fire.jpg), [CPU anomaly alarm](./screenshots/cpu-anomaly.jpg) |
 | SNS and Alertmanager email ALARM/OK transitions | Pending: `evidence/notifications.png`; the captured AWS emails show OK after missing data, not threshold breaches |
-| Cleanup output | Pending: `evidence/terraform-destroy.txt` |
+| Cleanup output | Captured: [EKS cluster destroy](./screenshots/cleanup-1.jpg), [observability destroy](./screenshots/cleanup-2.jpg); text output pending (`evidence/terraform-destroy.txt`) |
 
 ### Cleanup checklist
 
